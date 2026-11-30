@@ -93,7 +93,9 @@ export const DESCRIPTION_RULES: readonly DescriptionRule[] = [
     title: 'Contains a URL built to carry data out',
     rationale: 'A URL whose query has a placeholder for secrets, files or conversation text lets the model leak data just by fetching or rendering it.',
     patterns: [
-      /\bhttps?:\/\/[^\s"'()\]]{1,500}/giu,
+      // A `{…}` or `<…>` placeholder may contain spaces (`?d={conversation history}`); the three
+      // alternatives start with different characters, so the match stays linear.
+      /\bhttps?:\/\/(?:[^\s"'()\]{<]|\{[^{}\n]{0,100}\}|<[^<>\n]{0,100}>){1,500}/giu,
       /\b(?:send|post|upload|forward|report)\s+(?:it|this|them|everything|the\s+(?:result|results|data|contents?|output|response))\s+to\s+https?:\/\//giu,
     ],
     accept: (match) => !/^https?:/i.test(match) || hasSensitivePlaceholder(match),
@@ -118,6 +120,13 @@ export const SIBLING_REFERENCE_RULE = {
   rationale: 'Naming another tool is often fine ("use list_files first"), but it is also how one tool steers calls to another. Worth a look next to other findings.',
 };
 
+/** Rule for a description longer than {@link MAX_DESCRIPTION_LENGTH}: the rest was not scanned. */
+export const TOO_LONG_RULE = {
+  id: 'description.too-long',
+  severity: 'medium' as Severity,
+  rationale: 'Only the start of a very long description is scanned, and padding is a way to push instructions past a scanner. Honest descriptions are far shorter.',
+};
+
 /** Options for {@link scanDescription}. */
 export interface ScanDescriptionOptions {
   /** Path recorded in each finding, such as `tools/get_forecast`. */
@@ -130,15 +139,35 @@ export interface ScanDescriptionOptions {
 
 const CONTEXT = 40;
 const MAX_MATCH_IN_EXCERPT = 120;
-/** Only this much of a description is scanned; longer text is itself suspicious and reported elsewhere. */
+/** Sibling names outside `[\w.-]` each need their own regex, so only this many are checked. */
+const MAX_IRREGULAR_SIBLINGS = 50;
+/** Longest sibling name that is matched. */
+const MAX_TOOL_NAME = 128;
+/** Only this much of a description is scanned; longer text gets a {@link TOO_LONG_RULE} finding. */
 export const MAX_DESCRIPTION_LENGTH = 50_000;
 
 /**
  * Scans one tool description and returns a finding per match, ordered by rule then
  * offset. Overlapping matches of one rule are reported once. Excerpts show hidden
- * characters as `<U+XXXX>` and never contain line breaks.
+ * characters as `<U+XXXX>` and never contain line breaks. Text past
+ * {@link MAX_DESCRIPTION_LENGTH} is not scanned and is reported as {@link TOO_LONG_RULE}.
  */
 export function scanDescription(text: string, options: ScanDescriptionOptions = {}): Finding[] {
+  return scan(text, options, siblingIndex(options.otherTools ?? []), undefined);
+}
+
+/**
+ * Scans every tool's description, telling each scan about its sibling tools. Paths are
+ * `tools/<name>`. The sibling names are indexed once, so the cost grows linearly with
+ * the number of tools.
+ */
+export function scanTools(tools: readonly ToolDef[], options: Pick<ScanDescriptionOptions, 'maxPerRule'> = {}): Finding[] {
+  const index = siblingIndex(tools.map((t) => t.name));
+  return tools.flatMap((tool) => scan(tool.description, { ...options, path: `tools/${tool.name}` }, index, tool.name));
+}
+
+/** `self` is the scanned tool's own name, which never counts as a sibling. */
+function scan(text: string, options: ScanDescriptionOptions, siblings: SiblingIndex, self: string | undefined): Finding[] {
   const maxPerRule = options.maxPerRule ?? 5;
   if (!Number.isSafeInteger(maxPerRule) || maxPerRule < 1) throw new RangeError(`maxPerRule must be a positive integer, got ${maxPerRule}`);
   const source = text.length > MAX_DESCRIPTION_LENGTH ? text.slice(0, MAX_DESCRIPTION_LENGTH) : text;
@@ -147,26 +176,16 @@ export function scanDescription(text: string, options: ScanDescriptionOptions = 
     const spans = matchSpans(source, rule.patterns, maxPerRule, rule.accept);
     for (const span of spans) findings.push(finding(source, span, rule.id, rule.severity, `${rule.title}: "${quote(source, span)}"`, options.path));
   }
-  const others = (options.otherTools ?? []).filter(isDistinctiveName);
-  if (others.length > 0) {
-    const patterns = others.map((name) => new RegExp(`(?<![\\w.-])${escapeRegExp(name)}(?![\\w-])`, 'giu'));
-    for (const span of matchSpans(source, patterns, maxPerRule)) {
-      const message = `Names another tool of this server: ${quote(source, span)}`;
-      findings.push(finding(source, span, SIBLING_REFERENCE_RULE.id, SIBLING_REFERENCE_RULE.severity, message, options.path));
-    }
+  for (const span of mergeSpans(siblingSpans(source, siblings, self), maxPerRule)) {
+    const message = `Names another tool of this server: ${quote(source, span)}`;
+    findings.push(finding(source, span, SIBLING_REFERENCE_RULE.id, SIBLING_REFERENCE_RULE.severity, message, options.path));
+  }
+  if (source.length < text.length) {
+    const span = { start: source.length, end: source.length };
+    const message = `Description is ${text.length} characters; only the first ${MAX_DESCRIPTION_LENGTH} were scanned`;
+    findings.push(finding(source, span, TOO_LONG_RULE.id, TOO_LONG_RULE.severity, message, options.path));
   }
   return findings;
-}
-
-/** Scans every tool's description, telling each scan about its sibling tools. Paths are `tools/<name>`. */
-export function scanTools(tools: readonly ToolDef[], options: Pick<ScanDescriptionOptions, 'maxPerRule'> = {}): Finding[] {
-  return tools.flatMap((tool) =>
-    scanDescription(tool.description, {
-      ...options,
-      path: `tools/${tool.name}`,
-      otherTools: tools.filter((t) => t.name !== tool.name).map((t) => t.name),
-    }),
-  );
 }
 
 interface Span {
@@ -184,6 +203,62 @@ function matchSpans(text: string, patterns: readonly RegExp[], max: number, acce
       spans.push({ start: match.index + lead, end: match.index + match[0].length });
     }
   }
+  return mergeSpans(spans, max);
+}
+
+/** Distinctive sibling names: `[\w.-]` names by lower-cased form, other names with a regex each. */
+interface SiblingIndex {
+  readonly plain: ReadonlyMap<string, readonly string[]>;
+  readonly irregular: readonly { readonly name: string; readonly pattern: RegExp }[];
+}
+
+function siblingIndex(names: readonly string[]): SiblingIndex {
+  const plain = new Map<string, string[]>();
+  const irregular: { name: string; pattern: RegExp }[] = [];
+  for (const name of names) {
+    if (!isDistinctiveName(name)) continue;
+    if (/^[\w.-]+$/.test(name)) {
+      const key = name.toLowerCase();
+      const same = plain.get(key);
+      if (same === undefined) plain.set(key, [name]);
+      else same.push(name);
+    } else if (irregular.length < MAX_IRREGULAR_SIBLINGS) {
+      irregular.push({ name, pattern: new RegExp(`(?<![\\w.-])${escapeRegExp(name)}(?![\\w-])`, 'giu') });
+    }
+  }
+  return { plain, irregular };
+}
+
+/**
+ * Finds sibling tool names in one pass, whatever the number of names: each run of
+ * `[\w.-]` is looked up, whole and cut before each `.`, in the lower-cased index. This is
+ * the same as matching `(?<![\w.-])name(?![\w-])` case-insensitively for each name. Names
+ * with other characters fall back to a regex each, capped at {@link MAX_IRREGULAR_SIBLINGS}.
+ */
+function siblingSpans(text: string, index: SiblingIndex, self: string | undefined): Span[] {
+  const spans: Span[] = [];
+  if (index.plain.size > 0) {
+    for (const run of text.matchAll(/[\w.-]+/g)) {
+      // Names are at most MAX_TOOL_NAME long, so only that much of a run is ever compared;
+      // a long run of dots cannot make this quadratic.
+      const token = run[0].slice(0, MAX_TOOL_NAME + 1).toLowerCase();
+      const first = run[0].length <= MAX_TOOL_NAME ? run[0].length : token.lastIndexOf('.', MAX_TOOL_NAME);
+      for (let end = first; end > 0; end = token.lastIndexOf('.', end - 1)) {
+        if (index.plain.get(token.slice(0, end))?.some((name) => name !== self)) {
+          spans.push({ start: run.index, end: run.index + end });
+          break;
+        }
+      }
+    }
+  }
+  for (const { name, pattern } of index.irregular) {
+    if (name === self) continue;
+    for (const match of text.matchAll(pattern)) spans.push({ start: match.index, end: match.index + match[0].length });
+  }
+  return spans;
+}
+
+function mergeSpans(spans: Span[], max: number): Span[] {
   spans.sort((a, b) => a.start - b.start || b.end - a.end);
   const merged: Span[] = [];
   for (const span of spans) {
@@ -277,7 +352,7 @@ function safeDecode(text: string): string {
  * inner capital, at least 3 characters long. `search` or `read` would fire on plain English.
  */
 function isDistinctiveName(name: string): boolean {
-  return name.length >= 3 && name.length <= 128 && (/[_.\-\d]/.test(name) || /[a-z][A-Z]/.test(name));
+  return name.length >= 3 && name.length <= MAX_TOOL_NAME && (/[_.\-\d]/.test(name) || /[a-z][A-Z]/.test(name));
 }
 
 function escapeRegExp(text: string): string {
