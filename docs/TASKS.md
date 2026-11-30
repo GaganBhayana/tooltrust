@@ -19,7 +19,7 @@ Status values: `todo`, `review (PR #n)`, `done (PR #n)`, `blocked: <reason>`. Si
 - Acceptance: tests for each class, with escaped fixtures (`​` etc.) and positions reported correctly.
 
 ### TT-003 Instruction-pattern rules for tool descriptions
-- Status: review (PR #3)
+- Status: done (PR #3)
 - Size: M
 - Depends on: TT-001
 - Goal: `src/rules/description.ts` flags model-directed imperatives ("ignore previous", "do not tell the user", "always call", "before using any other tool"), requests to read secrets or files unrelated to the tool's purpose, cross-tool references, and exfiltration hints (URLs with query placeholders). Each rule has an id, severity and rationale.
