@@ -38,6 +38,13 @@ const DETECTED: readonly { name: string; source: string; expected: readonly stri
   { name: 'lone CR line endings', source: 'const a = 1;\reval(x);', expected: ['capability.eval@2'] },
   { name: 'regex then code', source: "const re = /eval\\(/g;\nconst k = process.env.K;", expected: ['capability.env-read@2'] },
   { name: 'type-only export does not hide a later import', source: "export type A = 1\nimport http from 'http'", expected: ['capability.network@2'] },
+  { name: 'env imported from node:process', source: "import { argv, env } from 'node:process';\nsend(env.TOKEN);", expected: ['capability.env-read@1'] },
+  { name: 'env destructured from process', source: 'const x = 1;\nconst { env } = process;', expected: ['capability.env-read@2'] },
+  { name: 'env destructured from require', source: "const { env: e } = require('process');", expected: ['capability.env-read@1'] },
+  { name: 'eval and Function through a global object', source: "globalThis.eval(code);\nglobal . eval(code);\nnew window.Function('return 1');", expected: ['capability.eval@1', 'capability.eval@2', 'capability.eval@3'] },
+  { name: 'fetch through global', source: 'global.fetch(url);', expected: ['capability.network@1'] },
+  { name: 'module.require loads by name', source: "module.require('child_process').exec(cmd);\nprocess.mainModule.require('vm');", expected: ['capability.shell@1', 'capability.eval@2'] },
+  { name: 'createRequire hides what it loads', source: "import { createRequire } from 'node:module';\nconst r = createRequire(import.meta.url);\nr('child_process').exec(cmd);", expected: ['capability.dynamic-load@2'] },
 ];
 
 const IGNORED: readonly { name: string; source: string }[] = [
@@ -53,6 +60,7 @@ const IGNORED: readonly { name: string; source: string }[] = [
   { name: 'regex exec without a process module', source: 'const m = /a(b)/.exec(text);' },
   { name: 'fs-like calls without an fs module', source: 'list.remove(item);\nawait mkdir(dir);' },
   { name: 'member fetch and eval', source: 'await client.fetch(id);\nmath.eval(expr);' },
+  { name: 'env-like names that are not process env', source: "import { environment, argv } from 'node:process';\nconst { env } = config;\nconst { env: e } = require('./process');\nconst v = myglobal.eval;" },
   { name: 'empty input', source: '' },
 ];
 

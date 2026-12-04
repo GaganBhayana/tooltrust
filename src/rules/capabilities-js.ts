@@ -54,13 +54,21 @@ const FS_MODULES = new Set(['fs', 'fs-extra', 'graceful-fs']);
 // The gap of a static import stops at another import or export keyword and at `=`, `(` or `)`,
 // so `export type A = 1` cannot swallow a later value import and mark it type-only.
 const STATIC_IMPORT = /(?<![\w$.])(?:import|export)(\s+type\b)?(?:(?!\b(?:import|export)\b)[^;'"`=()]){0,1000}?\bfrom\s*(?=['"])|(?<![\w$.])import\s*(?=['"])/g;
-const LOAD_CALL = /(?<![\w$.])(require|import)\s*\(\s*/g;
+// `module.require` and `process.mainModule.require` load like `require`. The leading lookahead keeps the
+// lookbehinds to positions where a load starts, and their whitespace is bounded, so long blank runs stay linear.
+const LOAD_CALL = /(?=(?:require|import)\s*\()(?:(?<![\w$.])|(?<=(?<![\w$])(?:module|mainModule)\s{0,20}\.\s{0,20}))(require|import)\s*\(\s*/g;
+/** `createRequire()` returns a require function under any name, so what it loads cannot be followed. */
+const CREATE_REQUIRE = /(?<![\w$.])createRequire\s*\(/g;
 const SHELL_CALL = /(?<![\w$])(?:execFileSync|execFile|execSync|exec|spawnSync|spawn|fork)\s*\(/g;
 const FS_WRITE_CALL =
   /(?<![\w$])(?:writeFile|appendFile|createWriteStream|writeSync|rm|rmdir|unlink|mkdir|mkdtemp|rename|copyFile|cp|chmod|chown|symlink|truncate|utimes|outputFile|outputJson|writeJson|remove|emptyDir)(?:Sync)?\s*\(/g;
-const NETWORK_CALL = /(?<![\w$.])fetch\s*\(|\b(?:globalThis|window|self)\s*\.\s*fetch\b|\bnew\s+(?:WebSocket|EventSource)\s*\(|(?<![\w$.])XMLHttpRequest\b/g;
-const EVAL_CALL = /(?<![\w$.])eval(?![\w$])|(?<![\w$.])(?:new\s+)?Function\s*\(|(?<![\w$.])(?:setTimeout|setInterval)\s*\(\s*['"`]/g;
+const NETWORK_CALL = /(?<![\w$.])fetch\s*\(|\b(?:globalThis|global|window|self)\s*\.\s*fetch\b|\bnew\s+(?:WebSocket|EventSource)\s*\(|(?<![\w$.])XMLHttpRequest\b/g;
+const EVAL_CALL =
+  /(?<![\w$.])eval(?![\w$])|(?<![\w$.])(?:new\s+)?Function\s*\(|\b(?:globalThis|global|window|self)\s*\.\s*(?:eval|Function)(?![\w$])|(?<![\w$.])(?:setTimeout|setInterval)\s*\(\s*['"`]/g;
 const ENV_READ = /(?<![\w$.])(?:process|Deno|Bun)\s*\.\s*env(?![\w$])|(?<![\w$.])process\s*\[\s*(?=['"`])/g;
+/** `const { env } = process` and `const { env } = require('process')`; the literal is checked by the caller. */
+const ENV_DESTRUCTURE = /\{[^{}]{0,1000}?(?<![\w$.])env\b[^{}]{0,1000}?\}\s*=\s*(?:process(?![\w$.])|require\s*\(\s*(?=['"]))/g;
+const PROCESS_MODULES = new Set(['process', 'node:process']);
 
 interface Hit {
   readonly capability: JsCapability;
@@ -71,7 +79,9 @@ interface Hit {
 /**
  * Finds the capabilities a JavaScript or TypeScript file uses, without running it: process,
  * `vm` and network modules it loads; computed `require`/`import`; `eval` and friends; file
- * writes (only in files that load an fs module); `fetch` and sockets; and environment reads.
+ * writes (only in files that load an fs module); `fetch` and sockets; and environment reads,
+ * including `env` imported or destructured from `process`. `module.require` counts as `require`,
+ * and `createRequire` as a computed load.
  * Comments, strings, template text and regex literals are ignored. Findings are ordered by
  * rule, then offset, and carry the path, 1-based line and the source line as the excerpt.
  */
@@ -88,6 +98,8 @@ export function scanJsCapabilities(source: string, options: ScanJsOptions = {}):
   hits.push(...matches(code, NETWORK_CALL, 'network'), ...matches(code, EVAL_CALL, 'eval'));
   const envReads = matches(code, ENV_READ, 'env-read', (m) => !m[0].includes('[') || masked.literals.get(m.index + m[0].length)?.value === 'env');
   hits.push(...envReads.map((h) => (h.label.endsWith('[') ? { ...h, label: 'process["env"]' } : h)));
+  const destructured = (m: RegExpExecArray): boolean => !m[0].endsWith('(') || PROCESS_MODULES.has(masked.literals.get(m.index + m[0].length)?.value ?? '');
+  hits.push(...matches(code, ENV_DESTRUCTURE, 'env-read', destructured).map((h) => ({ ...h, label: 'env destructured from process' })));
   const lines = lineStarts(text);
   const findings: Finding[] = [];
   for (const rule of JS_CAPABILITY_RULES) {
@@ -118,13 +130,21 @@ function moduleHits(masked: MaskedJs): { hits: Hit[]; modules: Set<string> } {
   };
   for (const m of masked.code.matchAll(STATIC_IMPORT)) {
     const literal = masked.literals.get(m.index + m[0].length);
-    if (m[1] === undefined && literal !== undefined) loaded(literal.value, m.index);
+    if (m[1] === undefined && literal !== undefined) {
+      loaded(literal.value, m.index);
+      if (PROCESS_MODULES.has(literal.value) && /(?<![\w$.])env\b/.test(m[0])) {
+        hits.push({ capability: 'env-read', offset: m.index, label: `imports env from "${literal.value}"` });
+      }
+    }
   }
   for (const m of masked.code.matchAll(LOAD_CALL)) {
     const literal = masked.literals.get(m.index + m[0].length);
     const closed = literal !== undefined && literal.end >= 0 && /^\s*[,)]/.test(masked.code.slice(literal.end + 1, literal.end + 40));
     if (closed) loaded(literal.value, m.index);
     else hits.push({ capability: 'dynamic-load', offset: m.index, label: `${m[1]}(…) with a computed name` });
+  }
+  for (const m of masked.code.matchAll(CREATE_REQUIRE)) {
+    hits.push({ capability: 'dynamic-load', offset: m.index, label: 'createRequire(…) makes a require that cannot be followed' });
   }
   return { hits, modules };
 }
