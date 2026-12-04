@@ -26,7 +26,7 @@ Status values: `todo`, `review (PR #n)`, `done (PR #n)`, `blocked: <reason>`. Si
 - Acceptance: 30+ table-driven cases with benign look-alikes that must not fire.
 
 ### TT-004 Capability detection in JavaScript and TypeScript source
-- Status: review
+- Status: review (PR #4)
 - Size: M
 - Depends on: TT-001
 - Goal: `src/rules/capabilities-js.ts` scans source text (tokenizer-light, no execution) for `child_process`, `exec`, `spawn`, `eval`, `new Function`, `fs` writes, `fetch`/`http(s)` requests, `process.env` reads, dynamic `require`/`import` of computed strings.
