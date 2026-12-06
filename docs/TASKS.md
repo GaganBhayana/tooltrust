@@ -74,11 +74,55 @@ Status values: `todo`, `review (PR #n)`, `done (PR #n)`, `blocked: <reason>`. Si
 - Goal: `src/badge.ts` renders a shields-style SVG badge for a grade with accessible title and correct text width estimate.
 - Acceptance: snapshot tests; output is valid XML (parsed in test).
 
-## M1 Crawl and static (outline, detailed by the weekly planning session)
+## M1 Crawl and static (target Jun 2027)
 
-- TT-011 npm crawler for MCP packages (keywords, `mcp` fields).
-- TT-012 PyPI crawler.
-- TT-013 Official MCP registry crawler.
-- TT-014 Package fetch and safe unpack (tarball/zip limits, path traversal guard).
-- TT-015 Static pipeline and storage.
-- TT-016 Site v0: package pages and search.
+Crawlers take an injected `fetchJson(url)` / `fetchBytes(url)` function that returns a result object, so they are tested offline with recorded fixtures and can move onto forge-core's HTTP client later without changing their logic. Everything a registry returns is untrusted data.
+
+### TT-011 npm crawler for MCP packages
+- Status: todo
+- Size: M
+- Depends on: TT-001
+- Goal: `src/crawl/npm.ts` pages the npm search API for the keywords `mcp`, `mcp-server` and `modelcontextprotocol` (250 a page, stop at the reported total or a page cap), then reads each candidate's packument to confirm it is an MCP server (a keyword match plus a dependency on `@modelcontextprotocol/sdk`, or a `bin` entry with `mcp` in its name). Returns `PackageRef`s for versions not in a given seen-set, with the reason each one qualified.
+- Acceptance: fixture tests for two search pages, a non-MCP package that only has the keyword, a scoped name, a malformed search page (result object, not a throw) and the page cap.
+
+### TT-012 PyPI crawler
+- Status: todo
+- Size: M
+- Depends on: TT-001
+- Goal: `src/crawl/pypi.ts` reads the PyPI updates RSS feed and the JSON API (`/pypi/<name>/json`) for candidate projects (names from the feed, the registry crawler and a seed list in `data/pypi-seeds.txt`), and keeps projects whose latest release declares `mcp` in `requires_dist`. Names are normalised as PEP 503 does. The RSS is parsed with a small linear reader that ignores DTDs and entities.
+- Acceptance: fixture tests for the feed, a qualifying and a non-qualifying project, name normalisation, a feed with a DOCTYPE (ignored, no entity expansion) and a missing project (404 as a result).
+
+### TT-013 Official MCP registry crawler
+- Status: todo
+- Size: S
+- Depends on: TT-001
+- Goal: `src/crawl/registry.ts` pages the official MCP registry's server list (cursor pagination; check the live API shape against the registry docs when building and record it in a fixture) and maps each server's npm, PyPI and OCI package entries to `PackageRef`s, keeping the registry name and declared remote URLs as metadata.
+- Acceptance: fixture tests for two pages, each package type, a server with no packages, an unknown package type (skipped with a reason) and a repeated cursor (stops instead of looping).
+
+### TT-014 Package fetch and safe tar.gz unpack
+- Status: todo
+- Size: M
+- Depends on: TT-001
+- Goal: `src/unpack/tar.ts` gunzips with `node:zlib` and reads ustar/pax entries into an in-memory file map (nothing written to disk). Limits: compressed and total unpacked size, file count, per-file size and compression ratio. Absolute paths, `..` segments, device files, symlinks and hard links are skipped and reported. The npm `package/` prefix is stripped.
+- Acceptance: tests with small generated archives for a normal package, each limit, path traversal, a symlink, a pax long name and a truncated archive (result object).
+
+### TT-014b Safe zip unpack for wheels
+- Status: todo
+- Size: M
+- Depends on: TT-014
+- Goal: `src/unpack/zip.ts` reads the central directory and inflates entries with `inflateRaw` into the same file map type with the same limits and path rules as TT-014; the declared sizes are checked against the actual inflated size. Encrypted entries, ZIP64 beyond the limits and entries whose local header disagrees with the central directory are rejected.
+- Acceptance: tests with generated zips for a wheel layout, each limit, path traversal, a size lie in the header and a truncated file.
+
+### TT-015 Static pipeline and scan store
+- Status: todo
+- Size: M
+- Depends on: TT-005, TT-006, TT-008, TT-014
+- Goal: `src/pipeline/static.ts` runs the capability rules by file type, the Unicode detector on text files and the SKILL.md analyser on an unpacked file map, then grades the result. It returns a scan record `{ package, rulesetVersion, findings, grade, scannedAt }`. `src/store/` defines a `ScanStore` interface with in-memory and file implementations (`data/scans/<ecosystem>/<name>/<version>.json`, names encoded so they can't escape the folder); storing the same package version and ruleset twice is a no-op.
+- Acceptance: tests that scan fixture packages end to end, a scoped npm name and a hostile name stored safely, and the idempotent re-store.
+
+### TT-016 Site v0: package pages and search
+- Status: todo
+- Size: M
+- Depends on: TT-010, TT-015
+- Goal: `src/site/build.ts` writes a static site from scan records: one HTML page per package version (grade, badge, findings with their evidence excerpts, rubric version) and an index with client-side search over a JSON index. All package text is HTML-escaped; no third-party scripts or fonts.
+- Acceptance: tests for a page with hostile package text (escaped), the search index contents and that every generated page parses as HTML without script tags other than the bundled search.
