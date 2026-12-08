@@ -63,6 +63,20 @@ const DETECTED: readonly { name: string; source: string; expected: readonly stri
   { name: 'lone CR line endings', source: 'a = 1\reval(x)', expected: ['capability.eval@2'] },
   { name: 'after a multi-line string', source: 's = """\nos.system\n"""; eval(q)\nexec(r)', expected: ['capability.eval@3', 'capability.eval@4'] },
   { name: 'after a line continuation', source: 'x = 1 + \\\n    2; eval(y)', expected: ['capability.eval@2'] },
+  { name: 'escaped quote in a format spec', source: "x = f'{x:\\'}'''\nimport subprocess\neval(code)\nz = ''''''", expected: ['capability.shell@2', 'capability.eval@3'] },
+  { name: 'reference in grouping brackets', source: "import os\n(os).system('id')\nreturn ((__builtins__)).eval(x)\n(open)(p, 'w')", expected: ['capability.shell@2', 'capability.eval@3', 'capability.fs-write@4'] },
+  { name: 'sys.modules with a literal name', source: "import sys\nsys.modules['subprocess'].run('id')\nsys.modules['os'].environ", expected: ['capability.shell@2', 'capability.env-read@3'] },
+  { name: 'sys.modules with a computed name', source: "from sys import modules\nmodules[name].run('id')", expected: ['capability.dynamic-load@2'] },
+  { name: 'relative import_module with a literal package', source: "import importlib\nimportlib.import_module('.request', package='urllib')\nimportlib.import_module('..client', 'http.x')", expected: ['capability.network@2', 'capability.network@3'] },
+  { name: 'relative import_module with a computed package', source: "import importlib\nimportlib.import_module('.run', pkg)", expected: ['capability.dynamic-load@2'] },
+  { name: '__import__ with a literal fromlist', source: "__import__('http', fromlist=['client'])\n__import__('urllib', None, None, ('request',))", expected: ['capability.network@1', 'capability.network@2'] },
+  { name: '__import__ with a computed fromlist', source: "__import__('os', fromlist=names)", expected: ['capability.dynamic-load@1'] },
+  { name: 'plain assignment aliases', source: "import os, importlib\no = os\nim = importlib\nb = __builtins__\no.system('id')\nim.import_module(x)\nb.eval(s)\ng = getattr\ng(o, 'popen')(c)", expected: ['capability.shell@5', 'capability.shell@9', 'capability.eval@7', 'capability.dynamic-load@6'] },
+  { name: 'alias used above its assignment', source: "def f():\n    o.system('id')\nimport os\no = os", expected: ['capability.shell@2'] },
+  { name: 'nested import does not hide a module', source: "import os\ndef _():\n    import json as os\nos.system('id')", expected: ['capability.shell@4'] },
+  { name: 'nested import does not hide a builtin', source: "def _():\n    from json import loads as eval\neval(payload)", expected: ['capability.eval@3'] },
+  { name: 'top-level import after a use does not hide a builtin', source: 'eval(payload)\nfrom .s import eval', expected: ['capability.eval@1'] },
+  { name: 'del brings back a shadowed builtin', source: 'from json import loads as eval\ndel x, eval\neval(payload)', expected: ['capability.eval@2', 'capability.eval@3'] },
 ];
 
 const IGNORED: readonly { name: string; source: string }[] = [
@@ -76,6 +90,7 @@ const IGNORED: readonly { name: string; source: string }[] = [
   { name: 'definitions and keyword arguments', source: 'def eval(self): pass\nclass exec: pass\nrun(exec=True, eval=False)' },
   { name: 'open for reading', source: "open(p)\nopen(p, 'r')\nopen(p, 'rb')\nopen(p, encoding='utf-8')\nopen(p, mode='rt')" },
   { name: 'open shadowed by a relative import', source: "from .storage import open\nopen(p, 'w')" },
+  { name: 'compile shadowed by a top-level import', source: "\ufefffrom re import compile\nPATTERN = compile(r'x')" },
   { name: 'relative import of a look-alike name', source: 'from . import subprocess\nsubprocess.run(x)' },
   { name: 'pathlib methods without pathlib', source: "p.write_text(s)\nnode.unlink()\nPath('a').mkdir()" },
   { name: 'open method with a non-mode argument', source: "import webbrowser\nwebbrowser.open('www.example.com')\nzf.open(name)" },
@@ -84,6 +99,10 @@ const IGNORED: readonly { name: string; source: string }[] = [
   { name: 'literal import of a harmless module', source: "import importlib\nimportlib.import_module('json')\n__import__('os.path')" },
   { name: 'yield from and raise from', source: 'yield from os.system\nraise Error from err' },
   { name: 'getattr on a plain object', source: 'getattr(self, name)()\ngetattr(obj, attr)' },
+  { name: 'call brackets are not grouping', source: "import os\nf(os).system('x')\nprint(os).environ" },
+  { name: 'sys.modules for the running module', source: 'import sys\nthis = sys.modules[__name__]' },
+  { name: 'harmless aliases', source: 'import os\npath = os.path\njoin = path.join\nx = y\ny = x\njoin(a, b)' },
+  { name: '__import__ fromlist of harmless names', source: "__import__('os.path', fromlist=['join'])\n__import__('json', fromlist=None)" },
   { name: 'unclosed string hides nothing after its line', source: "x = 'unclosed\ny = 1" },
   { name: 'empty input', source: '' },
 ];
@@ -130,6 +149,8 @@ describe('scanPyCapabilities: findings', () => {
     const big = `${'def f(x):\n    """os.system in a docstring"""\n    return x  # eval\n'.repeat(20_000)}eval(z)\n`;
     assert.deepEqual(hits(big), ['capability.eval@60001']);
     const stars = `${Array.from({ length: 20_000 }, (_, i) => `from m${i} import *\n`).join('')}${'x '.repeat(80_000)}`;
+    const aliases = `${'a = b\n'.repeat(150_000)}b = os\nimport os\n`;
+    assert.equal(hits(aliases).length, 0);
     const chains = ['import os\nos' + '.a'.repeat(200_000), 'import a' + '.a'.repeat(200_000), 'import sys\nsys.modules' + "['a']".repeat(100_000)];
     for (const evil of ['open('.repeat(100_000), 'f"{'.repeat(100_000), '('.repeat(200_000), `'''${'a\\'.repeat(200_000)}`, 'a.'.repeat(300_000), stars, ...chains]) {
       assert.deepEqual(hits(evil), []);

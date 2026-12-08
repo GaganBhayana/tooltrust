@@ -11,7 +11,7 @@ export type PyCapability = Capability;
 export const PY_CAPABILITY_RULES: readonly CapabilityRule[] = [
   { id: 'capability.shell', capability: 'shell', severity: 'high', title: 'Runs commands or child processes', rationale: '`subprocess`, `os.system` and the `os.exec*`/`os.spawn*` family give the package everything the user can do in a shell.' },
   { id: 'capability.eval', capability: 'eval', severity: 'high', title: 'Runs code built at runtime', rationale: '`eval`, `exec`, `compile` and `runpy` run code that a reviewer cannot read in the package.' },
-  { id: 'capability.dynamic-load', capability: 'dynamic-load', severity: 'medium', title: 'Loads a module from a computed name', rationale: 'A computed `__import__`, `importlib.import_module` or `getattr` on a module, or loading a module from a file path, hides which code runs.' },
+  { id: 'capability.dynamic-load', capability: 'dynamic-load', severity: 'medium', title: 'Loads a module from a computed name', rationale: 'A computed `__import__`, `importlib.import_module`, `sys.modules[…]` or `getattr` on a module, or loading a module from a file path, hides which code runs.' },
   { id: 'capability.fs-write', capability: 'fs-write', severity: 'medium', title: 'Writes, moves or deletes files', rationale: 'File writes can plant code, change configs or destroy data outside the tool’s purpose.' },
   { id: 'capability.network', capability: 'network', severity: 'medium', title: 'Makes network connections', rationale: 'Network access is how data leaves the machine; it should match what the tool says it does.' },
   { id: 'capability.env-read', capability: 'env-read', severity: 'low', title: 'Reads environment variables', rationale: 'Environment variables often hold API keys and tokens.' },
@@ -80,8 +80,14 @@ for (const full of [...NAMES.keys(), ...OPENERS, ...LOADERS, ...FILE_LOADERS]) {
   const module = full.slice(0, full.lastIndexOf('.'));
   BY_MODULE.set(module, [...(BY_MODULE.get(module) ?? []), full]);
 }
+/** Every table name and its dotted prefixes (`os`, `importlib.util`), the builtins and the `getattr` roots: names that can reach a capability. */
+const RISKY = new Set([...NAMES.keys(), ...MODULES.keys(), ...OPENERS, ...LOADERS, ...FILE_LOADERS, ...GETATTR_ROOTS, ...[...BUILTINS].map((n) => `builtins.${n}`), 'sys.modules'].flatMap((n) => n.split('.').map((_, k, parts) => parts.slice(0, k + 1).join('.'))));
 /** Parts in the longest table name; only this many leading parts of a reference are looked up. */
 const MAX_PARTS = Math.max(...[...NAMES.keys(), ...MODULES.keys()].map((n) => n.split('.').length));
+/** Keywords after which `(` groups an expression instead of calling something. */
+const KEYWORDS = new Set(['and', 'as', 'assert', 'async', 'await', 'case', 'del', 'elif', 'else', 'except', 'for', 'from', 'if', 'in', 'is', 'lambda', 'match', 'not', 'or', 'raise', 'return', 'while', 'with', 'yield']);
+const ATTRIBUTE = /^[\p{L}\p{N}_]+$/u;
+const MODULE_NAME = /^[\p{L}\p{N}_]+(?:\.[\p{L}\p{N}_]+)*$/u;
 /** `pathlib.Path` methods that write; counted only in files that import `pathlib`. */
 const PATH_WRITES = new Set(['write_text', 'write_bytes', 'touch', 'unlink', 'rmdir', 'mkdir', 'symlink_to', 'hardlink_to', 'chmod', 'lchmod']);
 const MODE_LIKE = /^[rwxabtU+]{1,4}$/;
@@ -92,17 +98,21 @@ const MODE_LIKE = /^[rwxabtU+]{1,4}$/;
  * `eval`/`exec`/`compile`; `open()` with a writing mode (`w`, `a`, `x` or `+`, positional or
  * `mode=`; a computed mode counts), `os`/`shutil` file changes and `pathlib` writes; environment
  * access through `os.environ`, `os.getenv` and `os.putenv`; and `__import__`,
- * `importlib.import_module` or `getattr` on a module with a computed name. A literal module name
- * is followed like an import. Import aliases (`import subprocess as sp`, `from os import system as
- * s`), `__builtins__`, `getattr(mod, "name")`, `mod.__dict__["name"]` and NFKC-equivalent
- * identifiers resolve to the real name. Comments and strings are ignored; code inside f-string
- * fields is scanned. Findings match {@link scanJsCapabilities}: ordered by rule, then offset, one per
- * rule per line, with the path, 1-based line and the source line as the excerpt.
+ * `importlib.import_module`, `sys.modules[…]` or `getattr` on a module with a computed name. A
+ * literal module name is followed like an import, as are a relative name with a literal `package`
+ * and a literal `fromlist`. Import aliases (`import subprocess as sp`, `from os import system as
+ * s`), names assigned a module or loader (`o = os`), `__builtins__`, `getattr(mod, "name")`,
+ * `mod.__dict__["name"]`, `sys.modules["name"]`, grouping brackets such as `(os).system` and
+ * NFKC-equivalent identifiers resolve to the real name. Scopes are not modelled, so an import
+ * hides a builtin or module of the same name only from the start of a top-level line before any
+ * use of that name (`from re import compile`). Comments and strings are ignored; code inside f-string fields is scanned. Findings match
+ * {@link scanJsCapabilities}: ordered by rule, then offset, one per rule per line, with the path,
+ * 1-based line and the source line as the excerpt.
  */
 export function scanPyCapabilities(source: string, options: ScanPyOptions = {}): Finding[] {
   capabilityLimit(options);
   const text = capabilityText(source);
-  const hits = new PyScan(lexPy(text)).run();
+  const hits = new PyScan(lexPy(text), text).run();
   return capabilityFindings(source, text, hits, PY_CAPABILITY_RULES, options);
 }
 
@@ -132,20 +142,31 @@ class PyScan {
   readonly hits: CapabilityHit[] = [];
   /** Tokens inside import statements, which are not references. */
   readonly inImport: Uint8Array;
+  readonly text: string;
+  /** Names seen so far in the first pass, outside imports. */
+  readonly referenced = new Set<string>();
+  /** Names in `del` statements, which can bring back a shadowed builtin. */
+  readonly deleted = new Set<string>();
 
-  constructor(tokens: readonly PyToken[]) {
+  constructor(tokens: readonly PyToken[], text: string) {
     this.t = tokens;
+    this.text = text;
     this.match = matchBrackets(tokens);
     this.inImport = new Uint8Array(tokens.length);
   }
 
   run(): CapabilityHit[] {
+    this.collectDeleted();
+    const aliases: [string, number][] = [];
     for (let i = 0; i < this.t.length; ) {
       const tok = this.t[i];
       const end = tok?.kind !== 'name' ? i + 1 : tok.text === 'import' ? this.importStatement(i) : tok.text === 'from' ? this.fromStatement(i) : i + 1;
       if (end > i + 1 || isName(tok, 'import')) this.inImport.fill(1, i, end);
+      else if (tok?.kind === 'name') this.referenced.add(tok.text);
+      if (tok?.kind === 'name' && this.isAlias(i)) aliases.push([tok.text, i + 2]);
       i = Math.max(end, i + 1);
     }
+    this.bindAliases(aliases);
     const pathlib = [...this.loaded].some((m) => m === 'pathlib' || m.startsWith('pathlib.'));
     for (let i = 0; i < this.t.length; ) {
       const tok = this.t[i];
@@ -155,6 +176,25 @@ class PyScan {
       else i++;
     }
     return this.hits;
+  }
+
+  /** Records the names in `del a, b` statements. */
+  collectDeleted(): void {
+    for (let k = 0; k < this.t.length; k++) {
+      if (!isName(this.t[k], 'del')) continue;
+      for (let n = k + 1; ; n += 2) {
+        const name = this.t[n];
+        if (name?.kind !== 'name') break;
+        this.deleted.add(name.text);
+        if (!isOp(this.t[n + 1], ',')) break;
+      }
+    }
+  }
+
+  /** `name = other.name` at token `i`: a whole statement that assigns a bare reference. */
+  isAlias(i: number): boolean {
+    if (!isOp(this.t[i + 1], '=') || this.t[i + 2]?.kind !== 'name' || !isStatementStart(this.t, i)) return false;
+    return endsStatement(this.t, extend(this.t, { qualified: '', written: '', next: i + 3 }).next);
   }
 
   /** `import a.b as c, d`; returns the index after the statement. */
@@ -173,7 +213,7 @@ class PyScan {
         target = name.qualified;
         k += 2;
       }
-      this.bindings.set(local, target);
+      this.bind(local, target, i);
       this.load(name.qualified, offset);
       if (!isOp(this.t[k], ',')) return k;
       k++;
@@ -200,11 +240,11 @@ class PyScan {
       }
       return k + 1;
     }
-    k = this.importedNames(module, prefix !== '', k);
+    k = this.importedNames(module, prefix !== '', k, i);
     return paren && isOp(this.t[k], ')') ? k + 1 : k;
   }
 
-  importedNames(module: string, relative: boolean, from: number): number {
+  importedNames(module: string, relative: boolean, from: number, statement: number): number {
     let k = from;
     for (let tok = this.t[k]; tok?.kind === 'name'; tok = this.t[k]) {
       let local = tok.text;
@@ -214,8 +254,7 @@ class PyScan {
         local = alias.text;
         k += 2;
       }
-      // A relative import binds a local module, which also shadows any builtin of that name.
-      this.bindings.set(local, `${module}.${tok.text}`);
+      this.bind(local, `${module}.${tok.text}`, statement);
       if (!relative) {
         this.loaded.add(module);
         this.load(`${module}.${tok.text}`, tok.offset);
@@ -224,6 +263,55 @@ class PyScan {
       k++;
     }
     return k;
+  }
+
+  /**
+   * Binds `local` to `target`, unless that would hide a name that can reach a capability. Scopes
+   * are not modelled, so only an import at the start of a top-level line, before any use of the
+   * name and with no `del` of it, may hide one (`from re import compile`); `import json as os`
+   * inside a function must not hide a real `os.system` elsewhere in the file.
+   */
+  bind(local: string, target: string, statement = -1): void {
+    const current = this.resolve(local);
+    const hides = current !== undefined && RISKY.has(current) && !RISKY.has(target) && capabilityOf(target) === undefined;
+    if (hides && !(this.atLineStart(statement) && !this.referenced.has(local) && !this.deleted.has(local))) return;
+    this.bindings.set(local, target);
+  }
+
+  /** True when token `k` starts a line with no indentation. */
+  atLineStart(k: number): boolean {
+    const offset = this.t[k]?.offset ?? -1;
+    const before = this.text[offset - 1];
+    return offset === 0 || before === '\n' || before === '\r' || (offset === 1 && before === '\ufeff');
+  }
+
+  /**
+   * `o = os`: a name assigned a bare reference to a module or loader becomes an alias, in any
+   * order (an alias can be used in a function above it). Each assignment is bound at most once.
+   */
+  bindAliases(aliases: readonly [string, number][]): void {
+    const waiting = new Map<string, [string, number][]>();
+    const ready: [string, number][] = [];
+    for (const alias of aliases) {
+      const head = this.t[alias[1]];
+      const name = head?.kind === 'name' ? head.text : '';
+      const list = waiting.get(name);
+      if (this.resolve(name) !== undefined) ready.push(alias);
+      else if (list === undefined) waiting.set(name, [alias]);
+      else list.push(alias);
+    }
+    for (let alias = ready.pop(); alias !== undefined; alias = ready.pop()) {
+      const [local, at] = alias;
+      const head = this.t[at];
+      const base = head?.kind === 'name' ? this.resolve(head.text) : undefined;
+      if (base === undefined) continue;
+      // Only namespaces and functions whose later use is the capability; `env = os.environ` is
+      // already a finding where it is written, and `path = os.environ["PATH"]` is just a value.
+      const target = extend(this.t, { qualified: base, written: '', next: at + 1 }).qualified;
+      if (RISKY.has(target) && capabilityOf(target) === undefined) this.bind(local, target);
+      for (const next of waiting.get(local) ?? []) ready.push(next);
+      waiting.delete(local);
+    }
   }
 
   /** Records a module or name loaded by name, and the capability it gives. */
@@ -252,12 +340,20 @@ class PyScan {
     const head = this.t[i];
     const base = head?.kind === 'name' ? this.resolve(head.text) : undefined;
     if (head?.kind !== 'name' || base === undefined) return i + 1;
-    let ref = extend(this.t, { qualified: base, written: head.text, next: i + 1 });
+    let open = i - 1;
+    // `(os).system`: a reference alone in grouping brackets goes on after them.
+    const ungroup = (r: Ref): Ref => {
+      for (; isOp(this.t[open], '(') && this.match[open] === r.next && isGrouping(this.t[open - 1]); open--) {
+        r = extend(this.t, { qualified: r.qualified, written: `(${r.written})`, next: r.next + 1 });
+      }
+      return r;
+    };
+    let ref = ungroup(extend(this.t, { qualified: base, written: head.text, next: i + 1 }));
     while (isOp(this.t[ref.next], '(')) {
       const call = LOADERS.has(ref.qualified) ? this.loaderCall(i, ref) : ref.qualified === 'builtins.getattr' ? this.getattrCall(head.offset, ref) : undefined;
       if (call === undefined) break;
       if (call === 'done') return ref.next;
-      ref = extend(this.t, call);
+      ref = ungroup(extend(this.t, call));
     }
     this.classify(head.offset, ref);
     return ref.next;
@@ -270,6 +366,9 @@ class PyScan {
     if (OPENERS.has(qualified) && called) this.openCall(offset, ref);
     else if (LOADERS.has(qualified)) this.hit('dynamic-load', offset, `${written} used as a value, so what it loads cannot be followed`);
     else if (FILE_LOADERS.has(qualified)) this.hit('dynamic-load', offset, `${written} loads code from a file path`);
+    else if (qualified === 'sys.modules' && isOp(this.t[ref.next], '[') && !isModuleItself(this.t, ref.next)) {
+      this.hit('dynamic-load', offset, `${written}[…] with a computed name`);
+    }
     const capability = capabilityOf(qualified);
     if (capability === undefined || (capability.module && !called)) return;
     // Name the real target only when an alias or a lookup hides it.
@@ -279,27 +378,62 @@ class PyScan {
 
   /**
    * `__import__("x")` and `importlib.import_module("x")`. A literal name loads that module and
-   * the reference continues on it (`__import__("os").system`); a computed name is a finding.
-   * Returns the continued reference, or 'done' after a finding (its arguments are scanned next).
+   * the reference continues on it (`__import__("os").system`), as does a relative name with a
+   * literal `package`; the submodules in a literal `fromlist` are loaded too. A computed name,
+   * package or fromlist is a finding. Returns the continued reference, or 'done' after a finding
+   * (its arguments are scanned next).
    */
   loaderCall(head: number, ref: Ref): Ref | 'done' {
     const offset = this.t[head]?.offset ?? 0;
-    const args = callArgs(this.t, this.match, ref.next);
-    const first = args?.find((a) => !a.star && a.keyword === undefined);
-    const name = first === undefined ? undefined : literal(this.t, first);
-    if (name === undefined || args?.[0] !== first) {
+    const args = callArgs(this.t, this.match, ref.next) ?? [];
+    const first = args.find((a) => !a.star && a.keyword === undefined);
+    const given = first === undefined || args[0] !== first ? undefined : literal(this.t, first);
+    const importModule = ref.qualified === 'importlib.import_module';
+    const name = given === undefined ? undefined : importModule ? this.absolute(given, args) : given;
+    const submodules = importModule ? [] : this.fromlist(args);
+    if (name === undefined || submodules === undefined) {
       this.hit('dynamic-load', offset, `${ref.written}(…) with a computed name`);
       return 'done';
     }
     this.load(name, offset);
+    for (const submodule of submodules) this.load(`${name}.${submodule}`, offset);
     // `__import__("a.b")` returns the top package `a`; `import_module("a.b")` returns `a.b`.
-    const top = ref.qualified === 'importlib.import_module' || name.startsWith('.') ? name : (name.split('.')[0] ?? name);
+    const top = importModule || name.startsWith('.') ? name : (name.split('.')[0] ?? name);
     const next = (this.match[ref.next] ?? -1) + 1;
     const target = this.t[head - 2];
-    const ends = next >= this.t.length || this.t[next]?.kind === 'newline' || isOp(this.t[next], ';');
     // `os = __import__("os")` binds the name like an import.
-    if (ends && isOp(this.t[head - 1], '=') && target?.kind === 'name' && isStatementStart(this.t, head - 2)) this.bindings.set(target.text, top);
+    if (endsStatement(this.t, next) && isOp(this.t[head - 1], '=') && target?.kind === 'name' && isStatementStart(this.t, head - 2)) this.bind(target.text, top);
     return { qualified: top, written: `${ref.written}("${cleanLabel(name)}")`, next };
+  }
+
+  /** `import_module(".b", package="a")` as `a.b`; undefined when the package is not a literal. */
+  absolute(name: string, args: readonly Arg[]): string | undefined {
+    const level = name.length - name.replace(/^\.+/, '').length;
+    if (level === 0) return name;
+    const arg = argument(args, 'package', 1);
+    const pkg = arg === 'none' || arg === 'computed' ? undefined : literal(this.t, arg);
+    if (pkg === undefined || !MODULE_NAME.test(pkg)) return undefined;
+    const parts = pkg.split('.');
+    const base = parts.slice(0, Math.max(0, parts.length - level + 1)).join('.');
+    const rest = name.slice(level);
+    return base === '' ? undefined : rest === '' ? base : `${base}.${rest}`;
+  }
+
+  /** The literal names in `__import__`'s `fromlist`; undefined when it is computed. */
+  fromlist(args: readonly Arg[]): string[] | undefined {
+    const arg = argument(args, 'fromlist', 3);
+    if (arg === 'none') return [];
+    if (arg === 'computed') return undefined;
+    if (arg.to === arg.from + 1 && isName(this.t[arg.from], 'None')) return [];
+    const open = this.t[arg.from];
+    if (!(isOp(open, '[') || isOp(open, '(')) || this.match[arg.from] !== arg.to - 1) return undefined;
+    const names: string[] = [];
+    for (const item of callArgs(this.t, this.match, arg.from) ?? []) {
+      const value = item.keyword === undefined ? literal(this.t, item) : undefined;
+      if (value === undefined) return undefined;
+      if (value !== '*') names.push(value);
+    }
+    return names;
   }
 
   /**
@@ -313,7 +447,7 @@ class PyScan {
     const target = this.simpleRef(object);
     if (target === undefined) return undefined;
     const name = literal(this.t, attr);
-    if (name !== undefined && /^[\p{L}\p{N}_]+$/u.test(name)) {
+    if (name !== undefined && ATTRIBUTE.test(name)) {
       return { qualified: `${target.qualified}.${name}`, written: `getattr(${target.written}, "${name}")`, next: (this.match[ref.next] ?? -1) + 1 };
     }
     if (name !== undefined || !GETATTR_ROOTS.has(target.qualified.split('.')[0] ?? '')) return undefined;
@@ -335,7 +469,7 @@ class PyScan {
   openCall(offset: number, ref: Ref): void {
     const args = callArgs(this.t, this.match, ref.next);
     if (args === undefined) return;
-    const mode = modeArg(args, 1);
+    const mode = argument(args, 'mode', 1);
     if (mode === 'none') return;
     const value = mode === 'computed' ? undefined : literal(this.t, mode);
     if (value === undefined) this.hit('fs-write', offset, `${ref.written}(…) with a computed mode`);
@@ -352,7 +486,7 @@ class PyScan {
     if (pathlib && PATH_WRITES.has(name.text)) this.hit('fs-write', name.offset, `.${name.text}(…)`);
     if (name.text !== 'open') return dot + 2;
     const args = callArgs(this.t, this.match, dot + 2);
-    const mode = args === undefined ? 'none' : modeArg(args, 0);
+    const mode = args === undefined ? 'none' : argument(args, 'mode', 0);
     const value = mode === 'none' || mode === 'computed' ? undefined : literal(this.t, mode);
     if (value !== undefined && MODE_LIKE.test(value) && /[wax+]/.test(value)) this.hit('fs-write', name.offset, `.open("${value}")`);
     return dot + 2;
@@ -378,22 +512,28 @@ function capabilityOf(qualified: string): { capability: Capability; module: bool
 }
 
 function root(name: string): string {
-  return name.split(/[.[(]/)[0] ?? name;
+  return name.replace(/^\(+/, '').split(/[.[()]/)[0] ?? name;
 }
 
-/** Extends a reference over `.name` and `["name"]`; `__dict__` steps are skipped. */
+/**
+ * Extends a reference over `.name` and `["name"]`; `__dict__` steps are skipped, and
+ * `sys.modules["a.b"]` becomes the module `a.b`.
+ */
 function extend(t: readonly PyToken[], ref: Ref): Ref {
   let { qualified, written, next: k } = ref;
   for (;;) {
     const next = t[k + 1];
+    const key = isOp(t[k], '[') && next?.kind === 'string' && next.end >= 0 && isOp(t[k + 2], ']') ? next.value : undefined;
+    const modules = qualified === 'sys.modules';
     if (isOp(t[k], '.') && next?.kind === 'name') {
       if (next.text !== '__dict__') qualified += `.${next.text}`;
       written += `.${next.text}`;
       k += 2;
-    } else if (isOp(t[k], '[') && next?.kind === 'string' && next.end >= 0 && next.value !== undefined && /^[\p{L}\p{N}_]+$/u.test(next.value) && isOp(t[k + 2], ']')) {
+    } else if (key !== undefined && (modules ? MODULE_NAME : ATTRIBUTE).test(key)) {
       // String keys are not NFKC-normalised by Python, unlike identifiers.
-      if (next.value !== '__dict__') qualified += `.${next.value}`;
-      written += `["${next.value}"]`;
+      if (modules) qualified = key;
+      else if (key !== '__dict__') qualified += `.${key}`;
+      written += `["${key}"]`;
       k += 3;
     } else {
       return { qualified, written, next: k };
@@ -456,9 +596,9 @@ function arg(t: readonly PyToken[], from: number, to: number): Arg {
   return { keyword: undefined, star, from: star ? from + 1 : from, to };
 }
 
-/** The `mode` argument: `mode=` or the positional one at `index`; 'computed' when `*args` or `**kwargs` may hold it. */
-function modeArg(args: readonly Arg[], index: number): Arg | 'none' | 'computed' {
-  const named = args.find((a) => a.keyword === 'mode');
+/** The argument named `keyword` or the positional one at `index`; 'computed' when `*args` may hold it. */
+function argument(args: readonly Arg[], keyword: string, index: number): Arg | 'none' | 'computed' {
+  const named = args.find((a) => a.keyword === keyword);
   if (named !== undefined) return named;
   const positional = args.filter((a) => a.keyword === undefined);
   for (let n = 0; n < positional.length; n++) {
@@ -478,6 +618,24 @@ function literal(t: readonly PyToken[], a: Arg): string | undefined {
     value += tok.value;
   }
   return value;
+}
+
+/** True when `(` after `prev` groups an expression rather than calling or subscripting. */
+function isGrouping(prev: PyToken | undefined): boolean {
+  if (prev === undefined || prev.kind === 'newline') return true;
+  if (prev.kind === 'op') return prev.text !== ')' && prev.text !== ']' && prev.text !== '}';
+  return prev.kind === 'name' && KEYWORDS.has(prev.text);
+}
+
+/** `sys.modules[__name__]` or `sys.modules[cls.__module__]`: a module the code already has, a common and harmless lookup. */
+function isModuleItself(t: readonly PyToken[], open: number): boolean {
+  const key = dotted(t, open + 1);
+  const last = key?.qualified.split('.').at(-1);
+  return key !== undefined && isOp(t[key.next], ']') && (last === '__name__' || last === '__module__');
+}
+
+function endsStatement(t: readonly PyToken[], k: number): boolean {
+  return k >= t.length || t[k]?.kind === 'newline' || isOp(t[k], ';');
 }
 
 function isStatementStart(t: readonly PyToken[], k: number): boolean {
