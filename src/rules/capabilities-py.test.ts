@@ -125,10 +125,13 @@ describe('scanPyCapabilities: findings', () => {
     assert.equal(f?.message, 'Makes network connections: loads "requests.<U+200B> "');
   });
 
-  it('scan a large file and stay linear on pathological input', () => {
+  // The timeout turns a quadratic regression on these inputs into a failure instead of a hang.
+  it('scan a large file and stay linear on pathological input', { timeout: 15_000 }, () => {
     const big = `${'def f(x):\n    """os.system in a docstring"""\n    return x  # eval\n'.repeat(20_000)}eval(z)\n`;
     assert.deepEqual(hits(big), ['capability.eval@60001']);
-    for (const evil of ['open('.repeat(100_000), 'f"{'.repeat(100_000), '('.repeat(200_000), `'''${'a\\'.repeat(200_000)}`, 'a.'.repeat(300_000)]) {
+    const stars = `${Array.from({ length: 20_000 }, (_, i) => `from m${i} import *\n`).join('')}${'x '.repeat(80_000)}`;
+    const chains = ['import os\nos' + '.a'.repeat(200_000), 'import a' + '.a'.repeat(200_000), 'import sys\nsys.modules' + "['a']".repeat(100_000)];
+    for (const evil of ['open('.repeat(100_000), 'f"{'.repeat(100_000), '('.repeat(200_000), `'''${'a\\'.repeat(200_000)}`, 'a.'.repeat(300_000), stars, ...chains]) {
       assert.deepEqual(hits(evil), []);
     }
   });

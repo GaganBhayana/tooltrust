@@ -74,6 +74,14 @@ const OPENERS = new Set(['builtins.open', 'io.open', 'codecs.open', 'gzip.open',
 const BUILTINS = new Set(['eval', 'exec', 'compile', 'open', '__import__', 'getattr']);
 /** Modules on which `getattr` with a computed attribute name can reach a capability. */
 const GETATTR_ROOTS = new Set(['builtins', 'os', 'posix', 'nt', 'subprocess', 'importlib', 'shutil', 'pty', 'socket', 'io', 'codecs', 'sys']);
+/** Known names by module, so `from m import *` binds them in one step. */
+const BY_MODULE = new Map<string, string[]>();
+for (const full of [...NAMES.keys(), ...OPENERS, ...LOADERS, ...FILE_LOADERS]) {
+  const module = full.slice(0, full.lastIndexOf('.'));
+  BY_MODULE.set(module, [...(BY_MODULE.get(module) ?? []), full]);
+}
+/** Parts in the longest table name; only this many leading parts of a reference are looked up. */
+const MAX_PARTS = Math.max(...[...NAMES.keys(), ...MODULES.keys()].map((n) => n.split('.').length));
 /** `pathlib.Path` methods that write; counted only in files that import `pathlib`. */
 const PATH_WRITES = new Set(['write_text', 'write_bytes', 'touch', 'unlink', 'rmdir', 'mkdir', 'symlink_to', 'hardlink_to', 'chmod', 'lchmod']);
 const MODE_LIKE = /^[rwxabtU+]{1,4}$/;
@@ -118,7 +126,8 @@ class PyScan {
   readonly t: readonly PyToken[];
   readonly match: Int32Array;
   readonly bindings = new Map<string, string>();
-  readonly stars: string[] = [];
+  /** Names bound by `from m import *`, to their qualified name. */
+  readonly starNames = new Map<string, string>();
   readonly loaded = new Set<string>();
   readonly hits: CapabilityHit[] = [];
   /** Tokens inside import statements, which are not references. */
@@ -186,7 +195,7 @@ class PyScan {
     if (paren) k++;
     if (isOp(this.t[k], '*')) {
       if (prefix === '') {
-        this.stars.push(module);
+        for (const full of BY_MODULE.get(module) ?? []) this.starNames.set(full.slice(module.length + 1), full);
         this.load(module, this.t[k]?.offset ?? 0);
       }
       return k + 1;
@@ -232,12 +241,8 @@ class PyScan {
   }
 
   resolve(name: string): string | undefined {
-    const bound = this.bindings.get(name);
+    const bound = this.bindings.get(name) ?? this.starNames.get(name);
     if (bound !== undefined) return bound;
-    for (const module of this.stars) {
-      const full = `${module}.${name}`;
-      if (NAMES.has(full) || OPENERS.has(full) || LOADERS.has(full) || FILE_LOADERS.has(full)) return full;
-    }
     if (BUILTINS.has(name)) return `builtins.${name}`;
     return name === '__builtins__' ? 'builtins' : undefined;
   }
@@ -360,7 +365,8 @@ class PyScan {
 
 /** The capability of a dotted name: the longest prefix found in {@link NAMES} or {@link MODULES}. */
 function capabilityOf(qualified: string): { capability: Capability; module: boolean } | undefined {
-  const parts = qualified.split('.');
+  // Only the first parts can match, which keeps a very long `a.b.c…` chain linear.
+  const parts = qualified.split('.', MAX_PARTS);
   for (let n = parts.length; n > 0; n--) {
     const prefix = parts.slice(0, n).join('.');
     const name = NAMES.get(prefix);
