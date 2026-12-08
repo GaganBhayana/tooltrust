@@ -23,6 +23,12 @@ describe('lexPy', () => {
     assert.deepEqual(show("f'{{d}}'"), ['S({d})']);
   });
 
+  it('skips escapes in a format spec and reads `{{` after a nested field as text, as CPython does', () => {
+    assert.deepEqual(show("f'{x:\\'}' + eval"), ['S(?)', 'x', '+', 'eval']);
+    assert.deepEqual(show("f'{x:\\N{BULLET}}' + eval"), ['S(?)', 'x', '+', 'eval']);
+    assert.deepEqual(show("f'{x:{y}{{z}}}' + w"), ['S(?)', 'x', 'y', '+', 'w']);
+  });
+
   it('keeps line ends only outside brackets and continuations', () => {
     assert.deepEqual(show('a(\n1)\nb \\\n+ c\r\nd'), ['a', '(', 'N', ')', 'NL', 'b', '+', 'c', 'NL', 'd']);
   });

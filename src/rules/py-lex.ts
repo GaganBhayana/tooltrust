@@ -42,6 +42,8 @@ interface StringFrame {
 interface SpecFrame {
   readonly kind: 'spec';
   readonly str: StringFrame;
+  /** True once a nested field has closed; from then on `{{` is a literal brace, as in CPython. */
+  afterField: boolean;
 }
 
 type Frame = CodeFrame | StringFrame | SpecFrame;
@@ -142,7 +144,7 @@ class PyLexer {
     if (frame.field && frame.depth === 0 && (c === '}' || c === ':')) {
       this.stack.pop();
       const str = this.enclosingString();
-      if (c === ':' && str !== undefined) this.stack.push({ kind: 'spec', str });
+      if (c === ':' && str !== undefined) this.stack.push({ kind: 'spec', str, afterField: false });
       this.i++;
       return;
     }
@@ -221,13 +223,25 @@ class PyLexer {
     return k + (text.startsWith('\r\n', k + 1) ? 3 : 2);
   }
 
-  /** Reads a format spec up to a nested field, the end of its field, or the end of the string. */
+  /**
+   * Reads a format spec up to a nested field, the end of its field, or the end of the string.
+   * Escapes are skipped as in string text, so the quote in `f'{x:\'}'` does not close the string.
+   */
   spec(frame: SpecFrame): void {
     const { text } = this;
     const str = frame.str;
     for (let k = this.i; k < text.length; k++) {
       const c = text[k];
+      if (c === '\\') {
+        k = this.escapeEnd(str, k) - 1;
+        continue;
+      }
+      if (c === '{' && frame.afterField && text[k + 1] === '{') {
+        k++;
+        continue;
+      }
       if (c === '{') {
+        frame.afterField = true;
         this.stack.push({ kind: 'code', depth: 0, field: true });
         this.i = k + 1;
         return;
