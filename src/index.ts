@@ -7,3 +7,5 @@ export * from './rules/description.ts';
 export * from './rules/js-mask.ts';
 export * from './rules/capability-report.ts';
 export * from './rules/capabilities-js.ts';
+export * from './rules/py-lex.ts';
+export * from './rules/capabilities-py.ts';
