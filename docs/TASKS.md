@@ -33,7 +33,7 @@ Status values: `todo`, `review (PR #n)`, `done (PR #n)`, `blocked: <reason>`. Si
 - Acceptance: tests that ignore matches in comments and strings, and report file and line.
 
 ### TT-005 Capability detection in Python source
-- Status: review (PR #6)
+- Status: done (PR #6)
 - Size: M
 - Depends on: TT-004
 - Goal: `src/rules/capabilities-py.ts` for `subprocess`, `os.system`, `eval`/`exec`, `open(..., 'w')`, `requests`/`httpx`/`urllib`, `os.environ`, `importlib` with computed names.
