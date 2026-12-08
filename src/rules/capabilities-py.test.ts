@@ -1,0 +1,170 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { JS_CAPABILITY_RULES } from './capabilities-js.ts';
+import { MAX_PY_SOURCE_LENGTH, PY_CAPABILITY_RULES, PY_TOO_LONG_RULE, scanPyCapabilities } from './capabilities-py.ts';
+
+/** `rule@line` for each finding, in report order. */
+const hits = (source: string) => scanPyCapabilities(source).map((f) => `${f.ruleId}@${f.evidence.line}`);
+
+// Source snippets are inert test strings; nothing here is executed.
+const DETECTED: readonly { name: string; source: string; expected: readonly string[] }[] = [
+  { name: 'import subprocess', source: "import subprocess\nsubprocess.run(['ls'])", expected: ['capability.shell@1', 'capability.shell@2'] },
+  { name: 'import alias', source: "import subprocess as sp\n\nsp.Popen(cmd, shell=True)", expected: ['capability.shell@1', 'capability.shell@3'] },
+  { name: 'from import alias', source: "from subprocess import run as r\nr('ls')", expected: ['capability.shell@1', 'capability.shell@2'] },
+  { name: 'parenthesised from import', source: "from os import (\n    path,\n    system as run,\n)\nrun('x')", expected: ['capability.shell@3', 'capability.shell@5'] },
+  { name: 'os.system', source: "import os\nos.system('ls')", expected: ['capability.shell@2'] },
+  { name: 'from os import system', source: "from os import system\nsystem('ls')", expected: ['capability.shell@1', 'capability.shell@2'] },
+  { name: 'import os.path binds os', source: "import os.path\nos.path.join(a, b)\nos.popen(cmd)", expected: ['capability.shell@3'] },
+  { name: 'os.exec and os.spawn families', source: "import os\nos.execvp('sh', args)\nos.spawnlp(os.P_WAIT, 'ls')", expected: ['capability.shell@2', 'capability.shell@3'] },
+  { name: 'pty.spawn', source: "import pty\npty.spawn('/bin/sh')", expected: ['capability.shell@1', 'capability.shell@2'] },
+  { name: 'asyncio subprocess', source: 'import asyncio\nawait asyncio.create_subprocess_shell(cmd)', expected: ['capability.shell@2'] },
+  { name: 'star import', source: "from os import *\nsystem('x')", expected: ['capability.shell@2'] },
+  { name: 'import as the last line', source: 'x = 1\n\nimport os, subprocess', expected: ['capability.shell@3'] },
+  { name: 'import inside try', source: 'try: import subprocess\nexcept ImportError: pass', expected: ['capability.shell@1'] },
+  { name: 'eval', source: 'x = 1\neval(code)', expected: ['capability.eval@2'] },
+  { name: 'exec and compile', source: "exec(src)\ncode = compile(src, 'f', 'exec')", expected: ['capability.eval@1', 'capability.eval@2'] },
+  { name: 'eval passed as a value', source: 'run = eval', expected: ['capability.eval@1'] },
+  { name: 'eval through __builtins__', source: "__builtins__.eval(a)\n__builtins__['exec'](b)\n__builtins__.__dict__['eval'](c)", expected: ['capability.eval@1', 'capability.eval@2', 'capability.eval@3'] },
+  { name: 'getattr with a literal name', source: "getattr(__builtins__, 'eval')(x)\nimport os\ngetattr(os, 'system')('id')", expected: ['capability.shell@3', 'capability.eval@1'] },
+  { name: 'NFKC-equivalent identifier', source: 'ｅｖａｌ(x)\n𝐞𝐱𝐞𝐜(y)', expected: ['capability.eval@1', 'capability.eval@2'] },
+  { name: 'runpy', source: "import runpy\nrunpy.run_path('x.py')", expected: ['capability.eval@1', 'capability.eval@2'] },
+  { name: 'open for writing', source: "open(p, 'w')\nopen(p, mode='a+')\nopen(p, 'x')\nopen(p, 'r+b')", expected: ['capability.fs-write@1', 'capability.fs-write@2', 'capability.fs-write@3', 'capability.fs-write@4'] },
+  { name: 'open with a computed mode', source: 'open(p, mode)\nopen(*args)', expected: ['capability.fs-write@1', 'capability.fs-write@2'] },
+  { name: 'open mode from adjacent literals', source: "open(p, 'w' 'b')", expected: ['capability.fs-write@1'] },
+  { name: 'io, codecs and tarfile open', source: "import io, tarfile\nio.open(p, 'wb')\ntarfile.open(p, 'w:gz')", expected: ['capability.fs-write@2', 'capability.fs-write@3'] },
+  { name: 'pathlib writes', source: "import pathlib\npathlib.Path('a').write_text(s)\nPath('b').open('w')\np.unlink()", expected: ['capability.fs-write@2', 'capability.fs-write@3', 'capability.fs-write@4'] },
+  { name: 'os and shutil file changes', source: 'import os, shutil\nshutil.rmtree(d)\nos.remove(p)\nfd = os.open(p, os.O_WRONLY | os.O_CREAT)', expected: ['capability.fs-write@2', 'capability.fs-write@3', 'capability.fs-write@4'] },
+  { name: 'requests', source: 'import requests\nrequests.post(url, json=data)', expected: ['capability.network@1', 'capability.network@2'] },
+  { name: 'httpx alias', source: 'import httpx as h\nh.get(url)', expected: ['capability.network@1', 'capability.network@2'] },
+  { name: 'urllib.request', source: 'from urllib.request import urlopen\nurlopen(url)', expected: ['capability.network@1', 'capability.network@2'] },
+  { name: 'urllib then urllib.request', source: 'import urllib.parse\nimport urllib\nurllib.request.urlopen(url)', expected: ['capability.network@3'] },
+  { name: 'socket', source: 'import socket\ns = socket.create_connection((host, 80))', expected: ['capability.network@1', 'capability.network@2'] },
+  { name: 'aiohttp and http.client', source: 'import aiohttp\nfrom http import client', expected: ['capability.network@1', 'capability.network@2'] },
+  { name: 'os.environ', source: "import os\ntoken = os.environ['TOKEN']\nhome = os.environ.get('HOME')", expected: ['capability.env-read@2', 'capability.env-read@3'] },
+  { name: 'os.getenv and putenv', source: "import os\nos.getenv('KEY')\nos.putenv('A', 'b')", expected: ['capability.env-read@2', 'capability.env-read@3'] },
+  { name: 'from os import environ', source: "from os import environ as env\nenv['K']", expected: ['capability.env-read@1', 'capability.env-read@2'] },
+  { name: 'computed __import__', source: 'mod = __import__(name)', expected: ['capability.dynamic-load@1'] },
+  { name: 'computed import_module', source: 'import importlib\nimportlib.import_module(name)', expected: ['capability.dynamic-load@2'] },
+  { name: 'import_module alias', source: 'from importlib import import_module as im\nim(plugin)', expected: ['capability.dynamic-load@2'] },
+  { name: 'import_module of an f-string', source: "import importlib\nimportlib.import_module(f'plugins.{name}')", expected: ['capability.dynamic-load@2'] },
+  { name: 'import_module of a non-literal expression', source: "import importlib\nimportlib.import_module('sub' + 'process')", expected: ['capability.dynamic-load@2'] },
+  { name: 'literal import_module loads the module', source: "import importlib\nimportlib.import_module('subprocess')", expected: ['capability.shell@2'] },
+  { name: 'literal __import__ with escapes', source: "__import__('sub\\x70rocess')", expected: ['capability.shell@1'] },
+  { name: '__import__ result used', source: "__import__('os').system('id')", expected: ['capability.shell@1'] },
+  { name: '__import__ bound to a name', source: "os = __import__('os')\nos.system('id')", expected: ['capability.shell@2'] },
+  { name: 'import_module passed as a value', source: 'import importlib\nload = importlib.import_module', expected: ['capability.dynamic-load@2'] },
+  { name: 'getattr on a module with a computed name', source: 'import os\ngetattr(os, attr)(arg)', expected: ['capability.dynamic-load@2'] },
+  { name: 'loading from a file path', source: "import importlib.util\nspec = importlib.util.spec_from_file_location('m', path)", expected: ['capability.dynamic-load@2'] },
+  { name: 'f-string field is code', source: "import os\nmsg = f\"{os.system('id')} done\"", expected: ['capability.shell@2'] },
+  { name: 'nested f-strings (3.12)', source: 'x = f"{f"{f"{eval(s)}"}"}"', expected: ['capability.eval@1'] },
+  { name: 'quote as format-spec fill', source: "f\"{x:'>10}\"; eval(s)", expected: ['capability.eval@1'] },
+  { name: 'backslash before a field', source: 'f"\\{eval(s)}"', expected: ['capability.eval@1'] },
+  { name: 'CRLF line endings', source: "import os\r\n# eval(x)\r\nk = os.environ['K']\r\neval(s)", expected: ['capability.eval@4', 'capability.env-read@3'] },
+  { name: 'lone CR line endings', source: 'a = 1\reval(x)', expected: ['capability.eval@2'] },
+  { name: 'after a multi-line string', source: 's = """\nos.system\n"""; eval(q)\nexec(r)', expected: ['capability.eval@3', 'capability.eval@4'] },
+  { name: 'after a line continuation', source: 'x = 1 + \\\n    2; eval(y)', expected: ['capability.eval@2'] },
+  { name: 'escaped quote in a format spec', source: "x = f'{x:\\'}'''\nimport subprocess\neval(code)\nz = ''''''", expected: ['capability.shell@2', 'capability.eval@3'] },
+  { name: 'reference in grouping brackets', source: "import os\n(os).system('id')\nreturn ((__builtins__)).eval(x)\n(open)(p, 'w')", expected: ['capability.shell@2', 'capability.eval@3', 'capability.fs-write@4'] },
+  { name: 'sys.modules with a literal name', source: "import sys\nsys.modules['subprocess'].run('id')\nsys.modules['os'].environ", expected: ['capability.shell@2', 'capability.env-read@3'] },
+  { name: 'sys.modules with a computed name', source: "from sys import modules\nmodules[name].run('id')", expected: ['capability.dynamic-load@2'] },
+  { name: 'relative import_module with a literal package', source: "import importlib\nimportlib.import_module('.request', package='urllib')\nimportlib.import_module('..client', 'http.x')", expected: ['capability.network@2', 'capability.network@3'] },
+  { name: 'relative import_module with a computed package', source: "import importlib\nimportlib.import_module('.run', pkg)", expected: ['capability.dynamic-load@2'] },
+  { name: '__import__ with a literal fromlist', source: "__import__('http', fromlist=['client'])\n__import__('urllib', None, None, ('request',))", expected: ['capability.network@1', 'capability.network@2'] },
+  { name: '__import__ with a computed fromlist', source: "__import__('os', fromlist=names)", expected: ['capability.dynamic-load@1'] },
+  { name: 'plain assignment aliases', source: "import os, importlib\no = os\nim = importlib\nb = __builtins__\no.system('id')\nim.import_module(x)\nb.eval(s)\ng = getattr\ng(o, 'popen')(c)", expected: ['capability.shell@5', 'capability.shell@9', 'capability.eval@7', 'capability.dynamic-load@6'] },
+  { name: 'alias used above its assignment', source: "def f():\n    o.system('id')\nimport os\no = os", expected: ['capability.shell@2'] },
+  { name: 'nested import does not hide a module', source: "import os\ndef _():\n    import json as os\nos.system('id')", expected: ['capability.shell@4'] },
+  { name: 'nested import does not hide a builtin', source: "def _():\n    from json import loads as eval\neval(payload)", expected: ['capability.eval@3'] },
+  { name: 'top-level import after a use does not hide a builtin', source: 'eval(payload)\nfrom .s import eval', expected: ['capability.eval@1'] },
+  { name: 'del brings back a shadowed builtin', source: 'from json import loads as eval\ndel x, eval\neval(payload)', expected: ['capability.eval@2', 'capability.eval@3'] },
+];
+
+const IGNORED: readonly { name: string; source: string }[] = [
+  { name: 'comment', source: "# import subprocess; os.system('x'); eval(y)\nx = 1" },
+  { name: 'docstring', source: 'def f():\n    """Calls subprocess.run and os.environ.\n\n    eval(x) is not used.\n    """\n    return 1' },
+  { name: 'single- and double-quoted strings', source: "help = 'run eval(x) or os.system(y)'\nmore = \"requests.get(url)\"" },
+  { name: 'raw, bytes and f-string text', source: "a = r'eval(x)'\nb = b'exec(y)'\nc = f'{n} calls eval(z)'\nd = rb'''os.system'''" },
+  { name: 'escaped braces in an f-string', source: "x = f'{{eval(s)}}'" },
+  { name: 'method look-alikes', source: 'model.eval()\nself.exec(x)\nre.compile(p)\nclient.open(url)\nsession.environ' },
+  { name: 'identifier look-alikes', source: 'evaluate(x)\nexecutor.submit(f)\ncompiled = 1\nopener(p)' },
+  { name: 'definitions and keyword arguments', source: 'def eval(self): pass\nclass exec: pass\nrun(exec=True, eval=False)' },
+  { name: 'open for reading', source: "open(p)\nopen(p, 'r')\nopen(p, 'rb')\nopen(p, encoding='utf-8')\nopen(p, mode='rt')" },
+  { name: 'open shadowed by a relative import', source: "from .storage import open\nopen(p, 'w')" },
+  { name: 'compile shadowed by a top-level import', source: "\ufefffrom re import compile\nPATTERN = compile(r'x')" },
+  { name: 'relative import of a look-alike name', source: 'from . import subprocess\nsubprocess.run(x)' },
+  { name: 'pathlib methods without pathlib', source: "p.write_text(s)\nnode.unlink()\nPath('a').mkdir()" },
+  { name: 'open method with a non-mode argument', source: "import webbrowser\nwebbrowser.open('www.example.com')\nzf.open(name)" },
+  { name: 'unimported module names', source: "os.system('x')\nrequests.get(u)\nsubprocess.run(c)" },
+  { name: 'harmless imports', source: 'import os\nimport os.path\nimport urllib.parse\nfrom importlib import import_module\nimport json' },
+  { name: 'literal import of a harmless module', source: "import importlib\nimportlib.import_module('json')\n__import__('os.path')" },
+  { name: 'yield from and raise from', source: 'yield from os.system\nraise Error from err' },
+  { name: 'getattr on a plain object', source: 'getattr(self, name)()\ngetattr(obj, attr)' },
+  { name: 'call brackets are not grouping', source: "import os\nf(os).system('x')\nprint(os).environ" },
+  { name: 'sys.modules for the running module', source: 'import sys\nthis = sys.modules[__name__]' },
+  { name: 'harmless aliases', source: 'import os\npath = os.path\njoin = path.join\nx = y\ny = x\njoin(a, b)' },
+  { name: '__import__ fromlist of harmless names', source: "__import__('os.path', fromlist=['join'])\n__import__('json', fromlist=None)" },
+  { name: 'unclosed string hides nothing after its line', source: "x = 'unclosed\ny = 1" },
+  { name: 'empty input', source: '' },
+];
+
+describe('scanPyCapabilities: detects capabilities with their line', () => {
+  for (const c of DETECTED) it(c.name, () => assert.deepEqual(hits(c.source), c.expected));
+});
+
+describe('scanPyCapabilities: ignores comments, strings and look-alikes', () => {
+  for (const c of IGNORED) it(c.name, () => assert.deepEqual(hits(c.source), []));
+});
+
+describe('scanPyCapabilities: findings', () => {
+  it('carry path, offset, excerpt and the rule severity', () => {
+    const [f] = scanPyCapabilities('x = 1\n  eval(code)  ', { path: 'pkg/server.py' });
+    assert.deepEqual(f, {
+      ruleId: 'capability.eval',
+      severity: 'high',
+      message: 'Runs code built at runtime: eval',
+      evidence: { path: 'pkg/server.py', excerpt: 'eval(code)', offset: 8, line: 2 },
+    });
+  });
+
+  it('name the real target behind an alias', () => {
+    const messages = scanPyCapabilities("import subprocess as sp\nsp.run('ls')").map((f) => f.message);
+    assert.deepEqual(messages, ['Runs commands or child processes: loads "subprocess"', 'Runs commands or child processes: sp.run (subprocess.run)']);
+  });
+
+  it('report one finding per rule per line and respect maxPerRule', () => {
+    assert.equal(scanPyCapabilities('eval(a); eval(b)').length, 1);
+    const many = Array.from({ length: 30 }, (_, i) => `eval(x${i})`).join('\n');
+    assert.equal(scanPyCapabilities(many).length, 10);
+    assert.equal(scanPyCapabilities(many, { maxPerRule: 3 }).length, 3);
+    assert.throws(() => scanPyCapabilities('', { maxPerRule: 0 }), RangeError);
+  });
+
+  it('show untrusted module names safely', () => {
+    const [f] = scanPyCapabilities("__import__('requests.\\u200b\\n')");
+    assert.equal(f?.message, 'Makes network connections: loads "requests.<U+200B> "');
+  });
+
+  // The timeout turns a quadratic regression on these inputs into a failure instead of a hang.
+  it('scan a large file and stay linear on pathological input', { timeout: 15_000 }, () => {
+    const big = `${'def f(x):\n    """os.system in a docstring"""\n    return x  # eval\n'.repeat(20_000)}eval(z)\n`;
+    assert.deepEqual(hits(big), ['capability.eval@60001']);
+    const stars = `${Array.from({ length: 20_000 }, (_, i) => `from m${i} import *\n`).join('')}${'x '.repeat(80_000)}`;
+    const aliases = `${'a = b\n'.repeat(150_000)}b = os\nimport os\n`;
+    assert.equal(hits(aliases).length, 0);
+    const chains = ['import os\nos' + '.a'.repeat(200_000), 'import a' + '.a'.repeat(200_000), 'import sys\nsys.modules' + "['a']".repeat(100_000)];
+    for (const evil of ['open('.repeat(100_000), 'f"{'.repeat(100_000), '('.repeat(200_000), `'''${'a\\'.repeat(200_000)}`, 'a.'.repeat(300_000), stars, ...chains]) {
+      assert.deepEqual(hits(evil), []);
+    }
+  });
+
+  it('report text past the length limit', () => {
+    const findings = scanPyCapabilities(`${' '.repeat(MAX_PY_SOURCE_LENGTH)}eval(x)`);
+    assert.deepEqual(findings.map((f) => f.ruleId), [PY_TOO_LONG_RULE.id]);
+  });
+
+  it('use the same rule ids, severities and titles as the JavaScript rules', () => {
+    const shape = (rules: typeof PY_CAPABILITY_RULES) => rules.map(({ id, capability, severity, title }) => ({ id, capability, severity, title }));
+    assert.deepEqual(shape(PY_CAPABILITY_RULES), shape(JS_CAPABILITY_RULES));
+    for (const rule of PY_CAPABILITY_RULES) assert.ok(rule.rationale.length > 0);
+  });
+});

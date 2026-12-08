@@ -12,3 +12,11 @@ test('exports the description rules', async () => {
   assert.equal(typeof tooltrust.scanTools, 'function');
   assert.ok(tooltrust.DESCRIPTION_RULES.length >= 8);
 });
+
+test('exports both capability scanners but not their reporting helpers', async () => {
+  const tooltrust: Record<string, unknown> = await import('./index.ts');
+  assert.equal(typeof tooltrust['scanJsCapabilities'], 'function');
+  assert.equal(typeof tooltrust['scanPyCapabilities'], 'function');
+  assert.equal(tooltrust['MAX_CAPABILITY_SOURCE_LENGTH'], 5_000_000);
+  assert.equal(tooltrust['capabilityFindings'], undefined);
+});

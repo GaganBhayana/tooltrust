@@ -5,4 +5,9 @@ export * from './model.ts';
 export * from './unicode/detect.ts';
 export * from './rules/description.ts';
 export * from './rules/js-mask.ts';
+// Only the shared types and limits; the reporting helpers stay internal to the scanners.
+export type { Capability, CapabilityRule, CapabilityScanOptions } from './rules/capability-report.ts';
+export { CAPABILITY_TOO_LONG_RULE, MAX_CAPABILITY_SOURCE_LENGTH } from './rules/capability-report.ts';
 export * from './rules/capabilities-js.ts';
+export * from './rules/py-lex.ts';
+export * from './rules/capabilities-py.ts';
