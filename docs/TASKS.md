@@ -39,12 +39,19 @@ Status values: `todo`, `review (PR #n)`, `done (PR #n)`, `blocked: <reason>`. Si
 - Goal: `src/rules/capabilities-py.ts` for `subprocess`, `os.system`, `eval`/`exec`, `open(..., 'w')`, `requests`/`httpx`/`urllib`, `os.environ`, `importlib` with computed names.
 - Acceptance: tests mirroring TT-004.
 
-### TT-005b Python capability follow-ups
-- Status: todo
+### TT-005b Python capability follow-ups: lookups, deserialisers, value aliases
+- Status: done (PR #7)
 - Size: M
 - Depends on: TT-005
-- Goal: close the gaps left by TT-005's file-global name model in `src/rules/capabilities-py.ts`: scope-aware bindings, so an import or `def` inside a function shadows a builtin only there (today `from py_compile import compile` in a function still reports `compile(...)` as eval); `pickle`/`marshal` loads and `ctypes` calls; `vars(__builtins__)[…]`, `globals()["__builtins__"]` and `sys.modules.get("…")` lookups; calls through value aliases such as `run = subprocess.run` (reported where assigned, not where called).
+- Goal: close the gaps left by TT-005 in `src/rules/capabilities-py.ts`, except scope modelling (now TT-005c): `pickle`/`marshal` loads and `ctypes` calls; `vars(__builtins__)[…]`, `globals()["__builtins__"]` and `sys.modules.get("…")` lookups; calls through value aliases such as `run = subprocess.run` (reported where assigned, not where called).
 - Acceptance: a detection test and a look-alike test per gap; the TT-005 cases still pass.
+
+### TT-005c Scope-aware Python bindings
+- Status: todo
+- Size: M
+- Depends on: TT-005b
+- Goal: replace TT-005's file-global name model in `src/rules/capabilities-py.ts` with scope-aware bindings, so an import, assignment or `def` inside a function or class shadows a builtin or module only there (today `from py_compile import compile` in a function still reports `compile(...)` as eval, and `import json as os` in a function is ignored rather than scoped); `global`/`nonlocal` declarations, comprehension scopes and class bodies follow Python's rules; value aliases (`run = subprocess.run`) bind within their scope so the call site can be reported too.
+- Acceptance: a detection test and a look-alike test per scope kind; the TT-005 and TT-005b cases still pass; scanning stays linear.
 
 ### TT-006 SKILL.md analyser
 - Status: todo

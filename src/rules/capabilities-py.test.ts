@@ -77,6 +77,26 @@ const DETECTED: readonly { name: string; source: string; expected: readonly stri
   { name: 'nested import does not hide a builtin', source: "def _():\n    from json import loads as eval\neval(payload)", expected: ['capability.eval@3'] },
   { name: 'top-level import after a use does not hide a builtin', source: 'eval(payload)\nfrom .s import eval', expected: ['capability.eval@1'] },
   { name: 'del brings back a shadowed builtin', source: 'from json import loads as eval\ndel x, eval\neval(payload)', expected: ['capability.eval@2', 'capability.eval@3'] },
+  // TT-005b: deserialisers that run code, ctypes, namespace lookups and value aliases.
+  { name: 'pickle and marshal loads', source: "import pickle, marshal\nobj = pickle.loads(data)\npickle.Unpickler(f).load()\nexec(marshal.loads(blob))", expected: ['capability.eval@2', 'capability.eval@3', 'capability.eval@4'] },
+  { name: 'pickle loads through an import alias', source: 'from pickle import loads as unpack\nimport dill as d\nunpack(b)\nd.load(f)', expected: ['capability.eval@1', 'capability.eval@3', 'capability.eval@4'] },
+  { name: 'shelve, joblib and pandas pickles', source: "import shelve, joblib\nimport pandas as pd\ndb = shelve.open(p)\nm = joblib.load(p)\ndf = pd.read_pickle(p)", expected: ['capability.eval@3', 'capability.eval@4', 'capability.eval@5'] },
+  { name: 'ctypes library loads', source: "import ctypes\nlibc = ctypes.CDLL('libc.so.6')\nk = ctypes.windll.kernel32\nctypes.cdll.LoadLibrary(p)", expected: ['capability.dynamic-load@2', 'capability.dynamic-load@3', 'capability.dynamic-load@4'] },
+  { name: 'ctypes star import and raw function pointers', source: 'from ctypes import *\nCDLL(None).system(cmd)\nCFUNCTYPE(c_int)(addr)()', expected: ['capability.dynamic-load@2', 'capability.dynamic-load@3'] },
+  { name: 'ctypes.pythonapi', source: "import ctypes\nctypes.pythonapi.PyRun_SimpleString(b'x')", expected: ['capability.eval@2'] },
+  { name: 'vars() lookups', source: "vars(__builtins__)['eval'](x)\nimport os\nvars(os)['system']('id')\nvars(os).get('popen')(c)", expected: ['capability.shell@3', 'capability.shell@4', 'capability.eval@1'] },
+  { name: 'globals() lookups', source: "globals()['__builtins__']['exec'](s)\ng = globals()['__builtins__'].get('eval')\nimport os\nglobals()['os'].system('id')", expected: ['capability.shell@4', 'capability.eval@1', 'capability.eval@2'] },
+  { name: 'mapping .get with a literal name', source: "__builtins__.get('eval')(x)\nimport os\nos.__dict__.get('system')('id')", expected: ['capability.shell@3', 'capability.eval@1'] },
+  { name: 'sys.modules.get with a literal name', source: "import sys\nsys.modules.get('subprocess').run(c)\nsys.modules.get('os', None).system(c)\nfrom sys import modules as m\nm.get('requests').get(u)", expected: ['capability.shell@2', 'capability.shell@3', 'capability.network@5'] },
+  { name: 'mapping lookups with a computed name', source: "import sys, os\nsys.modules.get(name).run(c)\nvars(os)[attr](x)\n__builtins__.get(fn)(y)\n__builtins__[fn](z)\nos.__dict__[attr](w)", expected: ['capability.dynamic-load@2', 'capability.dynamic-load@3', 'capability.dynamic-load@4', 'capability.dynamic-load@5', 'capability.dynamic-load@6'] },
+  { name: 'value alias reported where assigned', source: "import subprocess\nrun = subprocess.run\n\ndef f():\n    run(['ls'])", expected: ['capability.shell@1', 'capability.shell@2'] },
+  { name: 'value alias through an import alias', source: 'import requests as r\nget = r.get\nget(url)\nfrom urllib import request\nfetch = request.urlopen\nfetch(u)', expected: ['capability.network@1', 'capability.network@2', 'capability.network@4', 'capability.network@5'] },
+  { name: 'value alias called above its assignment', source: "def f():\n    sh(['id'])\nimport subprocess as sp\nsh = sp.check_output", expected: ['capability.shell@3', 'capability.shell@4'] },
+  { name: 'module assigned to a name', source: "import subprocess\np = subprocess\np.check_output(c)\nq = p\nq.Popen(c)", expected: ['capability.shell@1', 'capability.shell@3', 'capability.shell@5'] },
+  { name: 'module alias through a lookup', source: "import sys\nm = sys.modules.get('subprocess')\nm.run(c)\nb = globals()['__builtins__']\nb.get('eval')(x)", expected: ['capability.shell@3', 'capability.eval@5'] },
+  { name: 'value alias through a lookup', source: "import sys, os\nrun = sys.modules.get('subprocess').run\nsh = vars(os)['system']\nsp = getattr(os, 'popen')\nrun(c)\nsh(c)\nsp(c)", expected: ['capability.shell@2', 'capability.shell@3', 'capability.shell@4'] },
+  { name: 'starred lookup keys are computed', source: "import sys, os\nsys.modules.get(*names).run(c)\n__builtins__.get(*a)(x)\ngetattr(os, *a)('id')", expected: ['capability.dynamic-load@2', 'capability.dynamic-load@3', 'capability.dynamic-load@4'] },
+  { name: 'value alias never called', source: 'import subprocess\nPIPE = subprocess.PIPE\nrun = subprocess.run\nself.run(x)\ndef run(): pass', expected: ['capability.shell@1'] },
 ];
 
 const IGNORED: readonly { name: string; source: string }[] = [
@@ -103,6 +123,13 @@ const IGNORED: readonly { name: string; source: string }[] = [
   { name: 'sys.modules for the running module', source: 'import sys\nthis = sys.modules[__name__]' },
   { name: 'harmless aliases', source: 'import os\npath = os.path\njoin = path.join\nx = y\ny = x\njoin(a, b)' },
   { name: '__import__ fromlist of harmless names', source: "__import__('os.path', fromlist=['join'])\n__import__('json', fromlist=None)" },
+  { name: 'pickle and marshal dumps', source: 'import pickle, marshal\nb = pickle.dumps(obj)\npickle.dump(obj, f)\nmarshal.dumps(code)\njson.loads(s)\nyaml.safe_load(s)' },
+  { name: 'ctypes types and helpers', source: "import ctypes\nfrom ctypes.util import find_library\nx = ctypes.c_int(3)\nctypes.sizeof(x)\nfind_library('c')\nclass P(ctypes.Structure): pass" },
+  { name: 'vars and globals of plain names', source: "vars(self)['eval']\nvars()['x']\nconfig.get('eval')\nglobals()['VERSION']\nglobals()[name]\nglobals().get('handler')()" },
+  { name: 'sys.modules.get for the running module', source: 'import sys\nthis = sys.modules.get(__name__)\nmod = sys.modules.get(cls.__module__)' },
+  { name: 'mapping lookups on plain objects', source: "self.__dict__[k]\ncache.get(key)()\nd = vars(obj)\nd[name]" },
+  { name: 'aliases of lookups on plain objects', source: "import sys\nthis = sys.modules.get(__name__)\nthis.run(c)\nrun = settings.get('run')\nrun()\nh = vars(self)['handler']\nh()" },
+  { name: 'starred lookups on plain objects', source: "d.get(*a)\ngetattr(self, *a)\nconfig.__dict__.get(*keys)" },
   { name: 'unclosed string hides nothing after its line', source: "x = 'unclosed\ny = 1" },
   { name: 'empty input', source: '' },
 ];
@@ -131,6 +158,16 @@ describe('scanPyCapabilities: findings', () => {
     assert.deepEqual(messages, ['Runs commands or child processes: loads "subprocess"', 'Runs commands or child processes: sp.run (subprocess.run)']);
   });
 
+  it('say where a value alias and a computed lookup come from', () => {
+    const messages = scanPyCapabilities("import subprocess as sp\nrun = sp.run\nrun(c)\n__builtins__.__dict__.get(fn)(x)\n__builtins__.__dict__.get('eval')(y)").map((f) => f.message);
+    assert.deepEqual(messages, [
+      'Runs commands or child processes: loads "subprocess"',
+      'Runs commands or child processes: run = sp.run (subprocess.run), called as run(…)',
+      'Runs code built at runtime: __builtins__.__dict__.get("eval") (builtins.eval)',
+      'Loads a module from a computed name: __builtins__.__dict__.get(…) with a computed name',
+    ]);
+  });
+
   it('report one finding per rule per line and respect maxPerRule', () => {
     assert.equal(scanPyCapabilities('eval(a); eval(b)').length, 1);
     const many = Array.from({ length: 30 }, (_, i) => `eval(x${i})`).join('\n');
@@ -151,7 +188,16 @@ describe('scanPyCapabilities: findings', () => {
     const stars = `${Array.from({ length: 20_000 }, (_, i) => `from m${i} import *\n`).join('')}${'x '.repeat(80_000)}`;
     const aliases = `${'a = b\n'.repeat(150_000)}b = os\nimport os\n`;
     assert.equal(hits(aliases).length, 0);
-    const chains = ['import os\nos' + '.a'.repeat(200_000), 'import a' + '.a'.repeat(200_000), 'import sys\nsys.modules' + "['a']".repeat(100_000)];
+    const chains = [
+      'import os\nos' + '.a'.repeat(200_000),
+      'import a' + '.a'.repeat(200_000),
+      'import sys\nsys.modules' + "['a']".repeat(100_000),
+      '__builtins__' + ".get('__dict__')".repeat(100_000),
+      '__builtins__' + '.__dict__'.repeat(200_000),
+      'globals()'.repeat(100_000),
+      'vars(vars(' .repeat(50_000),
+      `${'a = b.c\n'.repeat(100_000)}${'a()\n'.repeat(100_000)}`,
+    ];
     for (const evil of ['open('.repeat(100_000), 'f"{'.repeat(100_000), '('.repeat(200_000), `'''${'a\\'.repeat(200_000)}`, 'a.'.repeat(300_000), stars, ...chains]) {
       assert.deepEqual(hits(evil), []);
     }
