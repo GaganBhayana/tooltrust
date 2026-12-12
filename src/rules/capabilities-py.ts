@@ -10,8 +10,8 @@ export type PyCapability = Capability;
 /** The capability rules for Python, in the order findings are reported. Ids match the JavaScript rules. */
 export const PY_CAPABILITY_RULES: readonly CapabilityRule[] = [
   { id: 'capability.shell', capability: 'shell', severity: 'high', title: 'Runs commands or child processes', rationale: '`subprocess`, `os.system` and the `os.exec*`/`os.spawn*` family give the package everything the user can do in a shell.' },
-  { id: 'capability.eval', capability: 'eval', severity: 'high', title: 'Runs code built at runtime', rationale: '`eval`, `exec`, `compile` and `runpy` run code that a reviewer cannot read in the package.' },
-  { id: 'capability.dynamic-load', capability: 'dynamic-load', severity: 'medium', title: 'Loads a module from a computed name', rationale: 'A computed `__import__`, `importlib.import_module`, `sys.modules[…]` or `getattr` on a module, or loading a module from a file path, hides which code runs.' },
+  { id: 'capability.eval', capability: 'eval', severity: 'high', title: 'Runs code built at runtime', rationale: '`eval`, `exec`, `compile` and `runpy` run code that a reviewer cannot read in the package, and so does loading `pickle` or `marshal` data or calling into `ctypes.pythonapi`.' },
+  { id: 'capability.dynamic-load', capability: 'dynamic-load', severity: 'medium', title: 'Loads a module from a computed name', rationale: 'A computed `__import__`, `importlib.import_module`, `sys.modules[…]` or `getattr` on a module, loading a module from a file path, or loading a native library or calling a raw function pointer through `ctypes`, hides which code runs.' },
   { id: 'capability.fs-write', capability: 'fs-write', severity: 'medium', title: 'Writes, moves or deletes files', rationale: 'File writes can plant code, change configs or destroy data outside the tool’s purpose.' },
   { id: 'capability.network', capability: 'network', severity: 'medium', title: 'Makes network connections', rationale: 'Network access is how data leaves the machine; it should match what the tool says it does.' },
   { id: 'capability.env-read', capability: 'env-read', severity: 'low', title: 'Reads environment variables', rationale: 'Environment variables often hold API keys and tokens.' },
@@ -55,6 +55,15 @@ const NAMES = new Map<string, Capability>([
   ...each(['tempfile'], ['mkstemp', 'mkdtemp'], 'fs-write'),
   ...each(['urllib'], ['urlopen', 'urlretrieve'], 'network'),
   ...each(['asyncio'], ['open_connection', 'start_server', 'open_unix_connection', 'start_unix_server'], 'network'),
+  // Unpickling calls whatever the data names, and `marshal` data is code objects.
+  ...each(['pickle', '_pickle', 'cPickle', 'dill', 'cloudpickle'], ['load', 'loads', 'Unpickler'], 'eval'),
+  ...each(['marshal'], ['load', 'loads'], 'eval'),
+  ['shelve.open', 'eval'],
+  ['joblib.load', 'eval'],
+  ['pandas.read_pickle', 'eval'],
+  ['ctypes.pythonapi', 'eval'],
+  ...each(['ctypes'], ['CDLL', 'PyDLL', 'WinDLL', 'OleDLL', 'cdll', 'pydll', 'windll', 'oledll', 'LibraryLoader', 'CFUNCTYPE', 'WINFUNCTYPE', 'PYFUNCTYPE'], 'dynamic-load'),
+  ...each(['_ctypes'], ['dlopen', 'LoadLibrary'], 'dynamic-load'),
 ]);
 
 /** Functions that import a module by name. */
@@ -71,7 +80,7 @@ const FILE_LOADERS = new Set([
 /** Functions that open a file and take `mode` as their second argument. */
 const OPENERS = new Set(['builtins.open', 'io.open', 'codecs.open', 'gzip.open', 'bz2.open', 'lzma.open', 'tarfile.open']);
 /** Builtins that matter here; a bare name resolves to them unless an import binds it. */
-const BUILTINS = new Set(['eval', 'exec', 'compile', 'open', '__import__', 'getattr']);
+const BUILTINS = new Set(['eval', 'exec', 'compile', 'open', '__import__', 'getattr', 'vars', 'globals']);
 /** Modules on which `getattr` with a computed attribute name can reach a capability. */
 const GETATTR_ROOTS = new Set(['builtins', 'os', 'posix', 'nt', 'subprocess', 'importlib', 'shutil', 'pty', 'socket', 'io', 'codecs', 'sys']);
 /** Known names by module, so `from m import *` binds them in one step. */
@@ -97,13 +106,17 @@ const MODE_LIKE = /^[rwxabtU+]{1,4}$/;
  * and `runpy` modules and calls into them; `os.system`, `os.exec*`/`os.spawn*`, `pty`;
  * `eval`/`exec`/`compile`; `open()` with a writing mode (`w`, `a`, `x` or `+`, positional or
  * `mode=`; a computed mode counts), `os`/`shutil` file changes and `pathlib` writes; environment
- * access through `os.environ`, `os.getenv` and `os.putenv`; and `__import__`,
- * `importlib.import_module`, `sys.modules[…]` or `getattr` on a module with a computed name. A
+ * access through `os.environ`, `os.getenv` and `os.putenv`; `pickle`/`marshal` loads and `ctypes`
+ * library loads; and `__import__`, `importlib.import_module`, `sys.modules[…]`, `getattr`, `vars`
+ * or a `__dict__`/`__builtins__` lookup on a module with a computed name. A
  * literal module name is followed like an import, as are a relative name with a literal `package`
  * and a literal `fromlist`. Import aliases (`import subprocess as sp`, `from os import system as
  * s`), names assigned a module or loader (`o = os`), `__builtins__`, `getattr(mod, "name")`,
- * `mod.__dict__["name"]`, `sys.modules["name"]`, grouping brackets such as `(os).system` and
- * NFKC-equivalent identifiers resolve to the real name. Scopes are not modelled, so an import
+ * `mod.__dict__["name"]`, `vars(mod)["name"]`, `globals()["name"]`, `sys.modules["name"]`, the
+ * same lookups through `.get("name")`, grouping brackets such as `(os).system` and
+ * NFKC-equivalent identifiers resolve to the real name. A name assigned a function of a process
+ * or network module (`run = subprocess.run`) is reported where it is assigned when the file calls
+ * it. Scopes are not modelled, so an import
  * hides a builtin or module of the same name only from the start of a top-level line before any
  * use of that name (`from re import compile`). Comments and strings are ignored; code inside f-string fields is scanned. Findings match
  * {@link scanJsCapabilities}: ordered by rule, then offset, one per rule per line, with the path,
@@ -130,6 +143,18 @@ interface Ref {
   written: string;
   /** Index of the first token after the reference. */
   next: number;
+  /** True when the value is a dict of names (`sys.modules`, `__builtins__`, `vars(m)`, `m.__dict__`), so `.get("name")` looks one up. */
+  mapping?: boolean;
+}
+
+/** What follows a mapping: `["key"]` or `.get("key", …)`; `key` is undefined when it is computed. */
+interface Lookup {
+  readonly key: string | undefined;
+  /** The key's token range, for `__name__` checks. */
+  readonly from: number;
+  readonly to: number;
+  readonly written: string;
+  readonly next: number;
 }
 
 class PyScan {
@@ -147,6 +172,8 @@ class PyScan {
   readonly referenced = new Set<string>();
   /** Names in `del` statements, which can bring back a shadowed builtin. */
   readonly deleted = new Set<string>();
+  /** Bare names called somewhere in the file, such as `run` in `run(x)`. */
+  readonly called = new Set<string>();
 
   constructor(tokens: readonly PyToken[], text: string) {
     this.t = tokens;
@@ -162,7 +189,10 @@ class PyScan {
       const tok = this.t[i];
       const end = tok?.kind !== 'name' ? i + 1 : tok.text === 'import' ? this.importStatement(i) : tok.text === 'from' ? this.fromStatement(i) : i + 1;
       if (end > i + 1 || isName(tok, 'import')) this.inImport.fill(1, i, end);
-      else if (tok?.kind === 'name') this.referenced.add(tok.text);
+      else if (tok?.kind === 'name') {
+        this.referenced.add(tok.text);
+        if (isOp(this.t[i + 1], '(') && this.isHead(i)) this.called.add(tok.text);
+      }
       if (tok?.kind === 'name' && this.isAlias(i)) aliases.push([tok.text, i + 2]);
       i = Math.max(end, i + 1);
     }
@@ -307,8 +337,14 @@ class PyScan {
       if (base === undefined) continue;
       // Only namespaces and functions whose later use is the capability; `env = os.environ` is
       // already a finding where it is written, and `path = os.environ["PATH"]` is just a value.
-      const target = extend(this.t, { qualified: base, written: '', next: at + 1 }).qualified;
-      if (RISKY.has(target) && capabilityOf(target) === undefined) this.bind(local, target);
+      const { qualified: target, written } = extend(this.t, { qualified: base, written: head?.kind === 'name' ? head.text : '', next: at + 1 });
+      const capability = capabilityOf(target);
+      if ((RISKY.has(target) && capability === undefined) || MODULES.has(target)) this.bind(local, target);
+      else if (capability?.module === true && this.called.has(local)) {
+        // `run = subprocess.run` and later `run(…)`: a bare `run` is too common a name to bind file-wide.
+        const shown = root(written) === root(target) ? written : `${written} (${target})`;
+        this.hit(capability.capability, head?.offset ?? 0, `${local} = ${cleanLabel(shown)}, called as ${local}(…)`);
+      }
       for (const next of waiting.get(local) ?? []) ready.push(next);
       waiting.delete(local);
     }
@@ -349,14 +385,88 @@ class PyScan {
       return r;
     };
     let ref = ungroup(extend(this.t, { qualified: base, written: head.text, next: i + 1 }));
-    while (isOp(this.t[ref.next], '(')) {
-      const call = LOADERS.has(ref.qualified) ? this.loaderCall(i, ref) : ref.qualified === 'builtins.getattr' ? this.getattrCall(head.offset, ref) : undefined;
+    for (;;) {
+      const call = isOp(this.t[ref.next], '(') ? this.call(i, ref) : ref.mapping === true ? this.mappingGet(head.offset, ref) : undefined;
       if (call === undefined) break;
       if (call === 'done') return ref.next;
       ref = ungroup(extend(this.t, call));
     }
     this.classify(head.offset, ref);
     return ref.next;
+  }
+
+  /** A call that continues the reference: loaders, `getattr`, `vars` and `globals`. */
+  call(head: number, ref: Ref): Ref | 'done' | undefined {
+    const offset = this.t[head]?.offset ?? 0;
+    if (LOADERS.has(ref.qualified)) return this.loaderCall(head, ref);
+    if (ref.qualified === 'builtins.getattr') return this.getattrCall(offset, ref);
+    if (ref.qualified === 'builtins.vars') return this.varsCall(offset, ref);
+    if (ref.qualified === 'builtins.globals') return this.globalsCall(ref);
+    return undefined;
+  }
+
+  /**
+   * `vars(mod)["name"]` and `vars(mod).get("name")` continue as `mod.name`; a computed name on a
+   * module that can reach a capability is a finding, like `getattr`.
+   */
+  varsCall(offset: number, ref: Ref): Ref | 'done' | undefined {
+    const args = callArgs(this.t, this.match, ref.next);
+    const [object] = args ?? [];
+    if (args?.length !== 1 || object === undefined || object.keyword !== undefined || object.star) return undefined;
+    const target = this.simpleRef(object);
+    const lookup = this.lookup((this.match[ref.next] ?? -1) + 1);
+    if (target === undefined || lookup === undefined) return undefined;
+    const written = `vars(${target.written})${lookup.written}`;
+    return this.namespaceStep(offset, { ...target, written }, lookup);
+  }
+
+  /** `globals()["name"]` and `globals().get("name")` resolve `name` as a bare name would; a computed name is left alone. */
+  globalsCall(ref: Ref): Ref | undefined {
+    const close = this.match[ref.next] ?? -1;
+    const lookup = close === ref.next + 1 ? this.lookup(close + 1) : undefined;
+    const qualified = lookup?.key === undefined ? undefined : this.resolve(lookup.key);
+    if (lookup === undefined || qualified === undefined) return undefined;
+    return { qualified, written: `${ref.written}()${lookup.written}`, next: lookup.next, mapping: qualified === 'builtins' || qualified === 'sys.modules' };
+  }
+
+  /** `.get("name")` on a mapping reference, such as `sys.modules.get("os")` or `__builtins__.get("eval")`. */
+  mappingGet(offset: number, ref: Ref): Ref | 'done' | undefined {
+    const lookup = isOp(this.t[ref.next], '.') ? this.lookup(ref.next) : undefined;
+    if (lookup === undefined) return undefined;
+    const written = ref.written + lookup.written;
+    if (ref.qualified !== 'sys.modules') return this.namespaceStep(offset, { ...ref, written }, lookup);
+    if (lookup.key !== undefined && MODULE_NAME.test(lookup.key)) return { qualified: lookup.key, written, next: lookup.next };
+    if (lookup.key === undefined && !isModuleItself(this.t, lookup.from, lookup.to)) {
+      this.hit('dynamic-load', offset, `${ref.written}.get(…) with a computed name`);
+      return 'done';
+    }
+    return undefined;
+  }
+
+  /** Looks `lookup.key` up in the namespace of `ref`; a computed key on a risky module is a finding. */
+  namespaceStep(offset: number, ref: Ref, lookup: Lookup): Ref | 'done' | undefined {
+    const { key } = lookup;
+    if (key === '__dict__') return { qualified: ref.qualified, written: ref.written, next: lookup.next, mapping: true };
+    if (key !== undefined) return ATTRIBUTE.test(key) ? { qualified: `${ref.qualified}.${key}`, written: ref.written, next: lookup.next } : undefined;
+    if (!GETATTR_ROOTS.has(ref.qualified.split('.')[0] ?? '')) return undefined;
+    this.hit('dynamic-load', offset, `${ref.written} with a computed name`);
+    return 'done';
+  }
+
+  /** `["key"]` or `.get("key", …)` at token `k`; undefined when neither follows. */
+  lookup(k: number): Lookup | undefined {
+    if (isOp(this.t[k], '[')) {
+      const close = this.match[k] ?? -1;
+      if (close < 0) return undefined;
+      const key = literal(this.t, { keyword: undefined, star: false, from: k + 1, to: close });
+      return { key, from: k + 1, to: close, written: key === undefined ? '[…]' : `["${cleanLabel(key)}"]`, next: close + 1 };
+    }
+    if (!isOp(this.t[k], '.') || !isName(this.t[k + 1], 'get') || !isOp(this.t[k + 2], '(')) return undefined;
+    const close = this.match[k + 2] ?? -1;
+    const first = callArgs(this.t, this.match, k + 2)?.[0];
+    if (close < 0 || first === undefined || first.keyword !== undefined || first.star) return undefined;
+    const key = literal(this.t, first);
+    return { key, from: first.from, to: first.to, written: key === undefined ? '.get(…)' : `.get("${cleanLabel(key)}")`, next: close + 1 };
   }
 
   /** Records the capability a resolved reference uses. */
@@ -366,7 +476,7 @@ class PyScan {
     if (OPENERS.has(qualified) && called) this.openCall(offset, ref);
     else if (LOADERS.has(qualified)) this.hit('dynamic-load', offset, `${written} used as a value, so what it loads cannot be followed`);
     else if (FILE_LOADERS.has(qualified)) this.hit('dynamic-load', offset, `${written} loads code from a file path`);
-    else if (qualified === 'sys.modules' && isOp(this.t[ref.next], '[') && !isModuleItself(this.t, ref.next)) {
+    else if (ref.mapping === true && isOp(this.t[ref.next], '[') && this.computedKey(ref)) {
       this.hit('dynamic-load', offset, `${written}[…] with a computed name`);
     }
     const capability = capabilityOf(qualified);
@@ -465,6 +575,13 @@ class PyScan {
     return ref.next === arg.to ? ref : undefined;
   }
 
+  /** True when the `[…]` after a mapping reference is a computed name that can reach a capability. */
+  computedKey(ref: Ref): boolean {
+    const close = this.match[ref.next] ?? -1;
+    if (ref.qualified === 'sys.modules') return !isModuleItself(this.t, ref.next + 1, close);
+    return GETATTR_ROOTS.has(ref.qualified.split('.')[0] ?? '');
+  }
+
   /** `open(path, "w")`: a writing or computed mode is a file write. */
   openCall(offset: number, ref: Ref): void {
     const args = callArgs(this.t, this.match, ref.next);
@@ -521,24 +638,32 @@ function root(name: string): string {
  */
 function extend(t: readonly PyToken[], ref: Ref): Ref {
   let { qualified, written, next: k } = ref;
+  let mapping = ref.mapping === true || qualified === 'sys.modules' || qualified === 'builtins';
   for (;;) {
     const next = t[k + 1];
     const key = isOp(t[k], '[') && next?.kind === 'string' && next.end >= 0 && isOp(t[k + 2], ']') ? next.value : undefined;
     const modules = qualified === 'sys.modules';
+    let step: string;
     if (isOp(t[k], '.') && next?.kind === 'name') {
-      if (next.text !== '__dict__') qualified += `.${next.text}`;
-      written += `.${next.text}`;
+      // `.get(` on a mapping is a lookup, which the caller follows.
+      if (mapping && next.text === 'get' && isOp(t[k + 2], '(')) break;
+      step = next.text;
+      if (step !== '__dict__') qualified += `.${step}`;
+      written += `.${step}`;
       k += 2;
     } else if (key !== undefined && (modules ? MODULE_NAME : ATTRIBUTE).test(key)) {
       // String keys are not NFKC-normalised by Python, unlike identifiers.
+      step = key;
       if (modules) qualified = key;
       else if (key !== '__dict__') qualified += `.${key}`;
       written += `["${key}"]`;
       k += 3;
     } else {
-      return { qualified, written, next: k };
+      break;
     }
+    mapping = step === '__dict__' || qualified === 'sys.modules' || qualified === 'builtins';
   }
+  return { qualified, written, next: k, mapping };
 }
 
 /** A dotted module name such as `os.path`, starting at token `k`. */
@@ -627,11 +752,11 @@ function isGrouping(prev: PyToken | undefined): boolean {
   return prev.kind === 'name' && KEYWORDS.has(prev.text);
 }
 
-/** `sys.modules[__name__]` or `sys.modules[cls.__module__]`: a module the code already has, a common and harmless lookup. */
-function isModuleItself(t: readonly PyToken[], open: number): boolean {
-  const key = dotted(t, open + 1);
+/** `sys.modules[__name__]` or `sys.modules.get(cls.__module__)`: a module the code already has, a common and harmless lookup. */
+function isModuleItself(t: readonly PyToken[], from: number, to: number): boolean {
+  const key = dotted(t, from);
   const last = key?.qualified.split('.').at(-1);
-  return key !== undefined && isOp(t[key.next], ']') && (last === '__name__' || last === '__module__');
+  return key !== undefined && key.next === to && (last === '__name__' || last === '__module__');
 }
 
 function endsStatement(t: readonly PyToken[], k: number): boolean {
