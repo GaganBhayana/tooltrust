@@ -93,6 +93,9 @@ const DETECTED: readonly { name: string; source: string; expected: readonly stri
   { name: 'value alias through an import alias', source: 'import requests as r\nget = r.get\nget(url)\nfrom urllib import request\nfetch = request.urlopen\nfetch(u)', expected: ['capability.network@1', 'capability.network@2', 'capability.network@4', 'capability.network@5'] },
   { name: 'value alias called above its assignment', source: "def f():\n    sh(['id'])\nimport subprocess as sp\nsh = sp.check_output", expected: ['capability.shell@3', 'capability.shell@4'] },
   { name: 'module assigned to a name', source: "import subprocess\np = subprocess\np.check_output(c)\nq = p\nq.Popen(c)", expected: ['capability.shell@1', 'capability.shell@3', 'capability.shell@5'] },
+  { name: 'module alias through a lookup', source: "import sys\nm = sys.modules.get('subprocess')\nm.run(c)\nb = globals()['__builtins__']\nb.get('eval')(x)", expected: ['capability.shell@3', 'capability.eval@5'] },
+  { name: 'value alias through a lookup', source: "import sys, os\nrun = sys.modules.get('subprocess').run\nsh = vars(os)['system']\nsp = getattr(os, 'popen')\nrun(c)\nsh(c)\nsp(c)", expected: ['capability.shell@2', 'capability.shell@3', 'capability.shell@4'] },
+  { name: 'starred lookup keys are computed', source: "import sys, os\nsys.modules.get(*names).run(c)\n__builtins__.get(*a)(x)\ngetattr(os, *a)('id')", expected: ['capability.dynamic-load@2', 'capability.dynamic-load@3', 'capability.dynamic-load@4'] },
   { name: 'value alias never called', source: 'import subprocess\nPIPE = subprocess.PIPE\nrun = subprocess.run\nself.run(x)\ndef run(): pass', expected: ['capability.shell@1'] },
 ];
 
@@ -125,6 +128,8 @@ const IGNORED: readonly { name: string; source: string }[] = [
   { name: 'vars and globals of plain names', source: "vars(self)['eval']\nvars()['x']\nconfig.get('eval')\nglobals()['VERSION']\nglobals()[name]\nglobals().get('handler')()" },
   { name: 'sys.modules.get for the running module', source: 'import sys\nthis = sys.modules.get(__name__)\nmod = sys.modules.get(cls.__module__)' },
   { name: 'mapping lookups on plain objects', source: "self.__dict__[k]\ncache.get(key)()\nd = vars(obj)\nd[name]" },
+  { name: 'aliases of lookups on plain objects', source: "import sys\nthis = sys.modules.get(__name__)\nthis.run(c)\nrun = settings.get('run')\nrun()\nh = vars(self)['handler']\nh()" },
+  { name: 'starred lookups on plain objects', source: "d.get(*a)\ngetattr(self, *a)\nconfig.__dict__.get(*keys)" },
   { name: 'unclosed string hides nothing after its line', source: "x = 'unclosed\ny = 1" },
   { name: 'empty input', source: '' },
 ];

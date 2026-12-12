@@ -114,9 +114,9 @@ const MODE_LIKE = /^[rwxabtU+]{1,4}$/;
  * s`), names assigned a module or loader (`o = os`), `__builtins__`, `getattr(mod, "name")`,
  * `mod.__dict__["name"]`, `vars(mod)["name"]`, `globals()["name"]`, `sys.modules["name"]`, the
  * same lookups through `.get("name")`, grouping brackets such as `(os).system` and
- * NFKC-equivalent identifiers resolve to the real name. A name assigned a function of a process
- * or network module (`run = subprocess.run`) is reported where it is assigned when the file calls
- * it. Scopes are not modelled, so an import
+ * NFKC-equivalent identifiers resolve to the real name; a starred key in a lookup is a computed
+ * name. A name assigned a function of a process or network module (`run = subprocess.run`, or the
+ * same through a lookup) is reported where it is assigned when the file calls it. Scopes are not modelled, so an import
  * hides a builtin or module of the same name only from the start of a top-level line before any
  * use of that name (`from re import compile`). Comments and strings are ignored; code inside f-string fields is scanned. Findings match
  * {@link scanJsCapabilities}: ordered by rule, then offset, one per rule per line, with the path,
@@ -174,6 +174,8 @@ class PyScan {
   readonly deleted = new Set<string>();
   /** Bare names called somewhere in the file, such as `run` in `run(x)`. */
   readonly called = new Set<string>();
+  /** True while the alias pass follows a reference, so it records no findings and skips loaders. */
+  quiet = false;
 
   constructor(tokens: readonly PyToken[], text: string) {
     this.t = tokens;
@@ -221,10 +223,9 @@ class PyScan {
     }
   }
 
-  /** `name = other.name` at token `i`: a whole statement that assigns a bare reference. */
+  /** `name = other…` at token `i`: a statement that may assign a bare reference; {@link bindAliases} checks the rest. */
   isAlias(i: number): boolean {
-    if (!isOp(this.t[i + 1], '=') || this.t[i + 2]?.kind !== 'name' || !isStatementStart(this.t, i)) return false;
-    return endsStatement(this.t, extend(this.t, { qualified: '', written: '', next: i + 3 }).next);
+    return isOp(this.t[i + 1], '=') && this.t[i + 2]?.kind === 'name' && isStatementStart(this.t, i);
   }
 
   /** `import a.b as c, d`; returns the index after the statement. */
@@ -317,7 +318,9 @@ class PyScan {
 
   /**
    * `o = os`: a name assigned a bare reference to a module or loader becomes an alias, in any
-   * order (an alias can be used in a function above it). Each assignment is bound at most once.
+   * order (an alias can be used in a function above it). The reference is followed through
+   * lookups such as `sys.modules.get("os")` and `vars(m)["name"]` but not through loader calls,
+   * which bind where they are called. Each assignment is bound at most once.
    */
   bindAliases(aliases: readonly [string, number][]): void {
     const waiting = new Map<string, [string, number][]>();
@@ -333,20 +336,26 @@ class PyScan {
     for (let alias = ready.pop(); alias !== undefined; alias = ready.pop()) {
       const [local, at] = alias;
       const head = this.t[at];
-      const base = head?.kind === 'name' ? this.resolve(head.text) : undefined;
-      if (base === undefined) continue;
+      this.quiet = true;
+      const ref = this.follow(at);
+      this.quiet = false;
       // Only namespaces and functions whose later use is the capability; `env = os.environ` is
       // already a finding where it is written, and `path = os.environ["PATH"]` is just a value.
-      const { qualified: target, written } = extend(this.t, { qualified: base, written: head?.kind === 'name' ? head.text : '', next: at + 1 });
-      const capability = capabilityOf(target);
-      if ((RISKY.has(target) && capability === undefined) || MODULES.has(target)) this.bind(local, target);
-      else if (capability?.module === true && this.called.has(local)) {
-        // `run = subprocess.run` and later `run(…)`: a bare `run` is too common a name to bind file-wide.
-        const shown = root(written) === root(target) ? written : `${written} (${target})`;
-        this.hit(capability.capability, head?.offset ?? 0, `${local} = ${cleanLabel(shown)}, called as ${local}(…)`);
-      }
+      if (typeof ref === 'object' && endsStatement(this.t, ref.next)) this.alias(local, head?.offset ?? 0, ref);
       for (const next of waiting.get(local) ?? []) ready.push(next);
       waiting.delete(local);
+    }
+  }
+
+  /** Binds `local = ref` when `ref` is a namespace, or reports it when it is a function of a risky module that the file calls. */
+  alias(local: string, offset: number, ref: Ref): void {
+    const { qualified: target, written } = ref;
+    const capability = capabilityOf(target);
+    if ((RISKY.has(target) && capability === undefined) || MODULES.has(target)) this.bind(local, target);
+    else if (capability?.module === true && this.called.has(local)) {
+      // `run = subprocess.run` and later `run(…)`: a bare `run` is too common a name to bind file-wide.
+      const shown = root(written) === root(target) ? written : `${written} (${target})`;
+      this.hit(capability.capability, offset, `${local} = ${cleanLabel(shown)}, called as ${local}(…)`);
     }
   }
 
@@ -373,9 +382,25 @@ class PyScan {
 
   /** Follows the reference starting at name `i` and records what it uses; returns where to continue. */
   reference(i: number): number {
+    const ref = this.follow(i);
+    if (ref === undefined) return i + 1;
+    if (ref === 'done') return this.doneAt;
+    this.classify(this.t[i]?.offset ?? 0, ref);
+    return ref.next;
+  }
+
+  /** Where the last {@link follow} that returned `'done'` stopped. */
+  doneAt = 0;
+
+  /**
+   * Resolves the reference starting at name `i` through attributes, calls such as `getattr` and
+   * lookups such as `.get("name")`; undefined when the name is not one this scan follows, and
+   * `'done'` when a step was already reported (see {@link doneAt}).
+   */
+  follow(i: number): Ref | 'done' | undefined {
     const head = this.t[i];
     const base = head?.kind === 'name' ? this.resolve(head.text) : undefined;
-    if (head?.kind !== 'name' || base === undefined) return i + 1;
+    if (head?.kind !== 'name' || base === undefined) return undefined;
     let open = i - 1;
     // `(os).system`: a reference alone in grouping brackets goes on after them.
     const ungroup = (r: Ref): Ref => {
@@ -388,17 +413,19 @@ class PyScan {
     for (;;) {
       const call = isOp(this.t[ref.next], '(') ? this.call(i, ref) : ref.mapping === true ? this.mappingGet(head.offset, ref) : undefined;
       if (call === undefined) break;
-      if (call === 'done') return ref.next;
+      if (call === 'done') {
+        this.doneAt = ref.next;
+        return 'done';
+      }
       ref = ungroup(extend(this.t, call));
     }
-    this.classify(head.offset, ref);
-    return ref.next;
+    return ref;
   }
 
   /** A call that continues the reference: loaders, `getattr`, `vars` and `globals`. */
   call(head: number, ref: Ref): Ref | 'done' | undefined {
     const offset = this.t[head]?.offset ?? 0;
-    if (LOADERS.has(ref.qualified)) return this.loaderCall(head, ref);
+    if (LOADERS.has(ref.qualified)) return this.quiet ? undefined : this.loaderCall(head, ref);
     if (ref.qualified === 'builtins.getattr') return this.getattrCall(offset, ref);
     if (ref.qualified === 'builtins.vars') return this.varsCall(offset, ref);
     if (ref.qualified === 'builtins.globals') return this.globalsCall(ref);
@@ -464,8 +491,9 @@ class PyScan {
     if (!isOp(this.t[k], '.') || !isName(this.t[k + 1], 'get') || !isOp(this.t[k + 2], '(')) return undefined;
     const close = this.match[k + 2] ?? -1;
     const first = callArgs(this.t, this.match, k + 2)?.[0];
-    if (close < 0 || first === undefined || first.keyword !== undefined || first.star) return undefined;
-    const key = literal(this.t, first);
+    // `dict.get` takes no keywords; a starred argument is a computed key.
+    if (close < 0 || first === undefined || first.keyword !== undefined) return undefined;
+    const key = first.star ? undefined : literal(this.t, first);
     return { key, from: first.from, to: first.to, written: key === undefined ? '.get(…)' : `.get("${cleanLabel(key)}")`, next: close + 1 };
   }
 
@@ -553,10 +581,11 @@ class PyScan {
   getattrCall(offset: number, ref: Ref): Ref | 'done' | undefined {
     const args = callArgs(this.t, this.match, ref.next);
     const [object, attr] = args ?? [];
-    if (object === undefined || attr === undefined || object.keyword !== undefined || object.star || attr.keyword !== undefined || attr.star) return undefined;
+    if (object === undefined || attr === undefined || object.keyword !== undefined || object.star || attr.keyword !== undefined) return undefined;
     const target = this.simpleRef(object);
     if (target === undefined) return undefined;
-    const name = literal(this.t, attr);
+    // A starred attribute (`getattr(os, *names)`) is a computed name.
+    const name = attr.star ? undefined : literal(this.t, attr);
     if (name !== undefined && ATTRIBUTE.test(name)) {
       return { qualified: `${target.qualified}.${name}`, written: `getattr(${target.written}, "${name}")`, next: (this.match[ref.next] ?? -1) + 1 };
     }
@@ -610,7 +639,7 @@ class PyScan {
   }
 
   hit(capability: Capability, offset: number, label: string): void {
-    this.hits.push({ capability, offset, label });
+    if (!this.quiet) this.hits.push({ capability, offset, label });
   }
 }
 
