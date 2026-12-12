@@ -40,7 +40,7 @@ Status values: `todo`, `review (PR #n)`, `done (PR #n)`, `blocked: <reason>`. Si
 - Acceptance: tests mirroring TT-004.
 
 ### TT-005b Python capability follow-ups: lookups, deserialisers, value aliases
-- Status: review
+- Status: review (PR #7)
 - Size: M
 - Depends on: TT-005
 - Goal: close the gaps left by TT-005 in `src/rules/capabilities-py.ts`, except scope modelling (now TT-005c): `pickle`/`marshal` loads and `ctypes` calls; `vars(__builtins__)[…]`, `globals()["__builtins__"]` and `sys.modules.get("…")` lookups; calls through value aliases such as `run = subprocess.run` (reported where assigned, not where called).
