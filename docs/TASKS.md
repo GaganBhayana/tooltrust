@@ -47,7 +47,7 @@ Status values: `todo`, `review (PR #n)`, `done (PR #n)`, `blocked: <reason>`. Si
 - Acceptance: a detection test and a look-alike test per gap; the TT-005 cases still pass.
 
 ### TT-005c Scope-aware Python bindings
-- Status: review (PR #8)
+- Status: done (PR #8)
 - Size: M
 - Depends on: TT-005b
 - Goal: replace TT-005's file-global name model in `src/rules/capabilities-py.ts` with scope-aware bindings, so an import, assignment or `def` inside a function or class shadows a builtin or module only there (today `from py_compile import compile` in a function still reports `compile(...)` as eval, and `import json as os` in a function is ignored rather than scoped); `global`/`nonlocal` declarations, comprehension scopes and class bodies follow Python's rules; value aliases (`run = subprocess.run`) bind within their scope so the call site can be reported too.
