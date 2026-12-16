@@ -69,7 +69,8 @@ interface Frame {
  * `global` or `nonlocal`; a `global` declaration also reaches nested scopes, as in Python.
  * Parameters are left out on purpose: a parameter keeps the meaning the name has around the
  * function, because a caller may pass the module or builtin itself (`def f(os=os)`); so lambdas,
- * whose only other bindings would be `:=`, are not scopes here. Class bodies run top to bottom, so
+ * whose only other bindings would be `:=`, are not scopes here, and a `:=` in a lambda body binds
+ * nothing (it would bind in the lambda). Class bodies run top to bottom, so
  * the caller decides what a class binding hides ({@link PyScopes.classTarget}). Time is linear in
  * the number of tokens, and nothing recurses on the call stack.
  */
@@ -88,6 +89,8 @@ class ScopeBuilder {
   readonly classTarget: Int32Array;
   /** The `:` tokens that end a compound statement header, after which a statement may start. */
   readonly headerColon: Uint8Array;
+  /** Tokens inside a lambda body, where `:=` binds in the lambda (see {@link lambdaBodies}). */
+  lambdaBody: Uint8Array = new Uint8Array(0);
 
   constructor(tokens: readonly PyToken[], match: Int32Array, text: string) {
     this.t = tokens;
@@ -103,6 +106,7 @@ class ScopeBuilder {
 
   run(): PyScopes {
     this.assignScopes();
+    this.lambdaBodies();
     this.collectBinders();
     this.resolveOwners();
     const { scopes, scopeOf, ownerOf, indent, classTarget } = this;
@@ -152,10 +156,14 @@ class ScopeBuilder {
     }
   }
 
-  /** The indent of a line whose first token is at `offset`: the blanks before it (a leading BOM is not a blank, so it does not count). */
+  /**
+   * The indent of a line whose first token is at `offset`: the blanks before it, counted from the
+   * last form feed, since CPython resets the column there (a leading BOM is not a blank, so it does
+   * not count).
+   */
   indentOf(offset: number): number {
     let start = offset;
-    while (start > 0 && ' \t\f\v'.includes(this.text[start - 1] ?? '\n')) start--;
+    while (start > 0 && ' \t\v'.includes(this.text[start - 1] ?? '\n')) start--;
     return offset - start;
   }
 
@@ -249,14 +257,60 @@ class ScopeBuilder {
     return -1;
   }
 
+  /**
+   * Marks the tokens of every lambda body: from the lambda's own `:` up to a `,`, `:`, `for` or
+   * `async` at the lambda's bracket depth, the bracket that closes around it, or the end of the
+   * statement. Parameter defaults are outside the body, as they run around the lambda.
+   */
+  lambdaBodies(): void {
+    const { t } = this;
+    const body = new Uint8Array(t.length);
+    const lambdas: { depth: number; open: boolean }[] = [];
+    let depth = 0;
+    let open = 0;
+    const close = (atDepth: number): void => {
+      for (let top = lambdas.at(-1); top !== undefined && top.depth >= atDepth && top.open; top = lambdas.at(-1)) {
+        lambdas.pop();
+        open--;
+      }
+    };
+    for (let k = 0; k < t.length; k++) {
+      const tok = t[k] as PyToken;
+      if (tok.kind === 'newline' || (depth === 0 && isOp(tok, ';'))) {
+        lambdas.length = 0;
+        open = 0;
+      } else if (isOpener(tok)) {
+        depth++;
+      } else if (isCloser(tok)) {
+        while ((lambdas.at(-1)?.depth ?? -1) >= depth) if (lambdas.pop()?.open === true) open--;
+        depth = Math.max(0, depth - 1);
+      } else if (isOp(tok, ',') || isName(tok, 'for') || isName(tok, 'async')) {
+        close(depth);
+      } else if (isOp(tok, ':')) {
+        close(depth);
+        const top = lambdas.at(-1);
+        if (top?.depth === depth && !top.open) {
+          top.open = true;
+          open++;
+          continue;
+        }
+      } else if (isName(tok, 'lambda')) {
+        lambdas.push({ depth, open: false });
+      }
+      if (open > 0) body[k] = 1;
+    }
+    this.lambdaBody = body;
+  }
+
   /** Records the names each scope binds, statement by statement, plus `as`, `:=`, `def` and `class` targets anywhere. */
   collectBinders(): void {
     const { t } = this;
     for (let k = 0; k < t.length; k++) {
       const tok = t[k];
+      if (this.isStatementStart(k) && (isOp(tok, '(') || isOp(tok, '[') || isOp(tok, '*'))) this.assignment(k);
       if (tok?.kind !== 'name') continue;
       const next = t[k + 1];
-      if (isOp(next, ':=') && !isOp(t[k - 1], '.')) addTo(this.functionLike(this.scopeOf[k] ?? 0), 'locals', tok.text);
+      if (isOp(next, ':=') && !isOp(t[k - 1], '.') && this.lambdaBody[k] !== 1) addTo(this.functionLike(this.scopeOf[k] ?? 0), 'locals', tok.text);
       if (tok.text === 'as' && next?.kind === 'name') this.local(k + 1, -1);
       if (this.isDefinition(k)) this.local(k + 1, isName(t[k - 1], 'async') ? k - 1 : k);
       if (this.isStatementStart(k)) this.statement(k);
@@ -363,25 +417,30 @@ class ScopeBuilder {
   /**
    * Targets of an assignment statement starting at `k`: the names before each `=` (or augmented
    * `+=` …) at bracket depth 0, including inside tuple and list brackets but not subscripts, calls,
-   * attributes or annotations; `x: int` alone binds `x`. A `lambda` ends the targets, since any
-   * `=` after it is a parameter default.
+   * attributes or annotations; `x: int` alone binds `x`. A grouped name followed by an attribute,
+   * call or subscript (`(os).y = 1`) is not a target, and neither is code in f-string fields
+   * (`f"{x=}"`). A `lambda` ends the targets, since any `=` after it is a parameter default.
    */
   assignment(k: number): void {
     const { t } = this;
     if (this.isTargetName(k) && isOp(t[k + 1], ':')) this.local(k, k);
-    const grouping: boolean[] = [];
+    const grouping: { group: boolean; segment: number }[] = [];
     let plain = 0;
     let annotated = false;
     let segment: number[] = [];
     for (let j = k; j < t.length; j++) {
       const tok = t[j] as PyToken;
       if (tok.kind === 'newline' || (grouping.length === 0 && isOp(tok, ';'))) return;
-      if (isOpener(tok)) {
+      if (tok.kind === 'string') {
+        while ((t[j + 1]?.offset ?? Infinity) < tok.end) j++;
+      } else if (isOpener(tok)) {
         const group = isOp(tok, '(') || isOp(tok, '[') ? isGroupingOpen(t[j - 1]) : false;
-        grouping.push(group);
+        grouping.push({ group, segment: segment.length });
         if (!group) plain++;
       } else if (isCloser(tok)) {
-        if (grouping.pop() === false) plain--;
+        const open = grouping.pop();
+        if (open?.group === false) plain--;
+        if (open?.group === true && isTrailer(t[j + 1])) segment.length = Math.min(segment.length, open.segment);
       } else if (grouping.length === 0 && isName(tok, 'lambda')) {
         return;
       } else if (grouping.length === 0 && isOp(tok, ':')) {
@@ -468,6 +527,11 @@ function isGroupingOpen(prev: PyToken | undefined): boolean {
   if (prev === undefined || prev.kind === 'newline') return true;
   if (prev.kind === 'op') return prev.text !== ')' && prev.text !== ']' && prev.text !== '}';
   return prev.kind === 'name' && KEYWORDS.has(prev.text);
+}
+
+/** True for a `.`, `(` or `[` that makes the expression before it an attribute, call or subscript. */
+function isTrailer(tok: PyToken | undefined): boolean {
+  return isOp(tok, '.') || isOp(tok, '(') || isOp(tok, '[');
 }
 
 function isOpener(tok: PyToken | undefined): boolean {

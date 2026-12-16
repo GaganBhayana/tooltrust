@@ -234,6 +234,24 @@ const SCOPES: readonly { name: string; detected: string; expected: readonly stri
     expected: ['capability.eval@9', 'capability.eval@15'],
     lookAlike: 'def f():\n    x = (1 +\n2)\n    from json import loads as eval\n    eval(s)',
   },
+  {
+    name: 'blocks: a form feed resets the indent, as in CPython',
+    detected: 'def f():\n    from json import loads as eval\n\feval(s)',
+    expected: ['capability.eval@3'],
+    lookAlike: 'def f():\n    from json import loads as eval\n\f    eval(s)',
+  },
+  {
+    name: 'lambda: := binds in the lambda body, but a default runs around it',
+    detected: 'import os\ndef f():\n    g = lambda: (eval := 0)\n    h = sorted(xs, key=lambda v: [(os := w) for w in v])\n    eval(s)\n    os.system(c)',
+    expected: ['capability.shell@6', 'capability.eval@3', 'capability.eval@5'],
+    lookAlike: 'def f():\n    g = lambda a=(eval := 0): a\n    h = (lambda: 0, (open := g))\n    eval(s)\n    open(p, "w")',
+  },
+  {
+    name: 'assignment targets: not f-string fields or grouped attributes, but bracketed and starred names',
+    detected: 'import os\ndef f():\n    s = f"{eval=}"\n    x, (os).y = 1, 2\n    eval(s)\n    os.system(c)',
+    expected: ['capability.shell@6', 'capability.eval@5'],
+    lookAlike: 'def f():\n    (a, eval) = 1, 2\n    [b, *open] = xs\n    *compile, = ys\n    eval(s)\n    open(p, "w")\n    compile(src, "f", "exec")',
+  },
 ];
 
 describe('scanPyCapabilities: scopes', () => {
