@@ -89,12 +89,13 @@ const DETECTED: readonly { name: string; source: string; expected: readonly stri
   { name: 'mapping .get with a literal name', source: "__builtins__.get('eval')(x)\nimport os\nos.__dict__.get('system')('id')", expected: ['capability.shell@3', 'capability.eval@1'] },
   { name: 'sys.modules.get with a literal name', source: "import sys\nsys.modules.get('subprocess').run(c)\nsys.modules.get('os', None).system(c)\nfrom sys import modules as m\nm.get('requests').get(u)", expected: ['capability.shell@2', 'capability.shell@3', 'capability.network@5'] },
   { name: 'mapping lookups with a computed name', source: "import sys, os\nsys.modules.get(name).run(c)\nvars(os)[attr](x)\n__builtins__.get(fn)(y)\n__builtins__[fn](z)\nos.__dict__[attr](w)", expected: ['capability.dynamic-load@2', 'capability.dynamic-load@3', 'capability.dynamic-load@4', 'capability.dynamic-load@5', 'capability.dynamic-load@6'] },
-  { name: 'value alias reported where assigned', source: "import subprocess\nrun = subprocess.run\n\ndef f():\n    run(['ls'])", expected: ['capability.shell@1', 'capability.shell@2'] },
-  { name: 'value alias through an import alias', source: 'import requests as r\nget = r.get\nget(url)\nfrom urllib import request\nfetch = request.urlopen\nfetch(u)', expected: ['capability.network@1', 'capability.network@2', 'capability.network@4', 'capability.network@5'] },
-  { name: 'value alias called above its assignment', source: "def f():\n    sh(['id'])\nimport subprocess as sp\nsh = sp.check_output", expected: ['capability.shell@3', 'capability.shell@4'] },
+  // TT-005c: value aliases bind in their scope, so the call site is reported as well.
+  { name: 'value alias reported where assigned', source: "import subprocess\nrun = subprocess.run\n\ndef f():\n    run(['ls'])", expected: ['capability.shell@1', 'capability.shell@2', 'capability.shell@5'] },
+  { name: 'value alias through an import alias', source: 'import requests as r\nget = r.get\nget(url)\nfrom urllib import request\nfetch = request.urlopen\nfetch(u)', expected: ['capability.network@1', 'capability.network@2', 'capability.network@3', 'capability.network@4', 'capability.network@5', 'capability.network@6'] },
+  { name: 'value alias called above its assignment', source: "def f():\n    sh(['id'])\nimport subprocess as sp\nsh = sp.check_output", expected: ['capability.shell@2', 'capability.shell@3', 'capability.shell@4'] },
   { name: 'module assigned to a name', source: "import subprocess\np = subprocess\np.check_output(c)\nq = p\nq.Popen(c)", expected: ['capability.shell@1', 'capability.shell@3', 'capability.shell@5'] },
   { name: 'module alias through a lookup', source: "import sys\nm = sys.modules.get('subprocess')\nm.run(c)\nb = globals()['__builtins__']\nb.get('eval')(x)", expected: ['capability.shell@3', 'capability.eval@5'] },
-  { name: 'value alias through a lookup', source: "import sys, os\nrun = sys.modules.get('subprocess').run\nsh = vars(os)['system']\nsp = getattr(os, 'popen')\nrun(c)\nsh(c)\nsp(c)", expected: ['capability.shell@2', 'capability.shell@3', 'capability.shell@4'] },
+  { name: 'value alias through a lookup', source: "import sys, os\nrun = sys.modules.get('subprocess').run\nsh = vars(os)['system']\nsp = getattr(os, 'popen')\nrun(c)\nsh(c)\nsp(c)", expected: ['capability.shell@2', 'capability.shell@3', 'capability.shell@4', 'capability.shell@5', 'capability.shell@6', 'capability.shell@7'] },
   { name: 'starred lookup keys are computed', source: "import sys, os\nsys.modules.get(*names).run(c)\n__builtins__.get(*a)(x)\ngetattr(os, *a)('id')", expected: ['capability.dynamic-load@2', 'capability.dynamic-load@3', 'capability.dynamic-load@4'] },
   { name: 'value alias never called', source: 'import subprocess\nPIPE = subprocess.PIPE\nrun = subprocess.run\nself.run(x)\ndef run(): pass', expected: ['capability.shell@1'] },
 ];
@@ -134,6 +135,132 @@ const IGNORED: readonly { name: string; source: string }[] = [
   { name: 'empty input', source: '' },
 ];
 
+/** TT-005c: for each kind of scope, a capability that the scope rules keep and a look-alike they clear. */
+const SCOPES: readonly { name: string; detected: string; expected: readonly string[]; lookAlike: string; lookAlikeExpected?: readonly string[] }[] = [
+  {
+    name: 'function: an import shadows a builtin only there',
+    detected: "def f():\n    from py_compile import compile\n    compile(src)\ncompile(src, 'f', 'exec')",
+    expected: ['capability.eval@4'],
+    lookAlike: 'def f():\n    from py_compile import compile\n    compile(src)',
+  },
+  {
+    name: 'function: an import shadows a module only there',
+    detected: "import os\ndef f():\n    import json as os\n    os.system('x')\nos.system('y')",
+    expected: ['capability.shell@5'],
+    lookAlike: "import os\ndef f():\n    import json as os\n    os.system('x')",
+  },
+  {
+    name: 'function: an assignment, loop, with or except target is local anywhere in it',
+    detected: 'def f():\n    eval = make_evaluator()\n    return eval(expr)\neval(t)',
+    expected: ['capability.eval@4'],
+    lookAlike: "def f():\n    x = eval(e) if False else 0\n    eval = make_evaluator()\n    for open in openers:\n        open(p, 'w')\n    with ctx() as exec:\n        exec(x)\n    try:\n        pass\n    except E as compile:\n        compile(s)",
+  },
+  {
+    name: 'function: an inline body is a scope',
+    detected: 'def f(): from json import loads as eval; return eval(s)\neval(t)',
+    expected: ['capability.eval@2'],
+    lookAlike: 'async def f(): from json import loads as eval; return eval(s)',
+  },
+  {
+    name: 'function: parameters keep the outer meaning, since a caller may pass the module',
+    detected: "def run(os, cmd):\n    os.system(cmd)\nimport os\nrun(os, 'id')",
+    expected: ['capability.shell@2'],
+    lookAlike: "def f(os):\n    os.system(cmd)",
+  },
+  {
+    name: 'nested function: free names resolve in the enclosing function',
+    detected: 'def f():\n    import subprocess as sp\n    def g():\n        sp.run(c)',
+    expected: ['capability.shell@2', 'capability.shell@4'],
+    lookAlike: 'def outer():\n    from json import loads as eval\n    def inner():\n        return eval(s)',
+  },
+  {
+    name: 'class body: an import hides a builtin in the body below it, not in methods',
+    detected: "class A:\n    from re import compile\n    P = compile('x')\n    def m(self):\n        return compile(src, 'f', 'exec')",
+    expected: ['capability.eval@5'],
+    lookAlike: "class A:\n    from re import compile\n    P = compile('x')",
+  },
+  {
+    name: 'class body: a use before the binding, or a conditional binding, keeps the builtin',
+    detected: "class A:\n    P = compile(src, 'f', 'exec')\n    from re import compile\nclass B:\n    if X:\n        from re import compile\n    Q = compile(src, 'f', 'exec')",
+    expected: ['capability.eval@2', 'capability.eval@7'],
+    lookAlike: "class A: from re import compile; P = compile('x')",
+  },
+  {
+    name: 'class body: a method name does not hide the builtin in other methods',
+    detected: "class A:\n    def open(self, mode):\n        pass\n    def save(self):\n        open(p, 'w')",
+    expected: ['capability.fs-write@5'],
+    lookAlike: "class A:\n    def open(self, mode): pass\n    f = open('m', 'w')\n    exec = None\n    exec(y)",
+  },
+  {
+    name: 'comprehension: class names are not visible inside it, except in the first iterable',
+    detected: 'class A:\n    from json import loads as eval\n    xs = [eval(s) for s in data]',
+    expected: ['capability.eval@3'],
+    lookAlike: 'class A:\n    from json import loads as eval\n    ys = [s for s in eval(data)]',
+  },
+  {
+    name: 'comprehension: its targets are local, free names come from outside',
+    detected: 'def f():\n    import subprocess as sp\n    return [sp.run(c) for c in cmds]\nxs = [x for x in eval(src)]',
+    expected: ['capability.shell@2', 'capability.shell@3', 'capability.eval@4'],
+    lookAlike: "def f():\n    return [eval(x) for eval in fns] + [open(p, 'w') for open, p in pairs]",
+  },
+  {
+    name: 'comprehension: := binds in the scope around it',
+    detected: 'def f():\n    [(y := g) for g in h]\n    return eval(x)',
+    expected: ['capability.eval@3'],
+    lookAlike: 'def f():\n    [(eval := g) for g in h]\n    return eval(x)',
+  },
+  {
+    name: 'global: the name means the module binding',
+    detected: 'def f():\n    global os\n    import os\nos.system(x)',
+    expected: ['capability.shell@4'],
+    lookAlike: 'import json as os\ndef f():\n    global os\n    os.system(x)',
+  },
+  {
+    name: 'nonlocal: the name means the enclosing function binding',
+    detected: 'def outer():\n    import subprocess as sp\n    def inner():\n        nonlocal sp\n        sp.run(c)',
+    expected: ['capability.shell@2', 'capability.shell@5'],
+    lookAlike: 'def outer():\n    from json import loads as eval\n    def inner():\n        nonlocal eval\n        return eval(s)',
+  },
+  {
+    name: 'value alias: binds in its scope and is reported where called',
+    detected: 'import subprocess\ndef f():\n    run = subprocess.run\n    run(c)',
+    expected: ['capability.shell@1', 'capability.shell@3', 'capability.shell@4'],
+    lookAlike: 'import subprocess\ndef f():\n    run = subprocess.run\ndef g():\n    run = make_runner()\n    run(c)',
+    lookAlikeExpected: ['capability.shell@1'],
+  },
+  {
+    name: 'blocks: a body ends at the first line indented no deeper than its header',
+    detected: '@dec\ndef f(\n  a,\n b=1):\n\tfrom json import loads as eval\n\teval(s)\n# c\n\teval(u)\neval(t)\nif X:\n    def g():\n        from json import loads as eval\n    pass\nelse:\n    eval(v)',
+    expected: ['capability.eval@9', 'capability.eval@15'],
+    lookAlike: 'def f():\n    x = (1 +\n2)\n    from json import loads as eval\n    eval(s)',
+  },
+  {
+    name: 'blocks: a form feed resets the indent, as in CPython',
+    detected: 'def f():\n    from json import loads as eval\n\feval(s)',
+    expected: ['capability.eval@3'],
+    lookAlike: 'def f():\n    from json import loads as eval\n\f    eval(s)',
+  },
+  {
+    name: 'lambda: := binds in the lambda body, but a default runs around it',
+    detected: 'import os\ndef f():\n    g = lambda: (eval := 0)\n    h = sorted(xs, key=lambda v: [(os := w) for w in v])\n    eval(s)\n    os.system(c)',
+    expected: ['capability.shell@6', 'capability.eval@3', 'capability.eval@5'],
+    lookAlike: 'def f():\n    g = lambda a=(eval := 0): a\n    h = (lambda: 0, (open := g))\n    eval(s)\n    open(p, "w")',
+  },
+  {
+    name: 'assignment targets: not f-string fields or grouped attributes, but bracketed and starred names',
+    detected: 'import os\ndef f():\n    s = f"{eval=}"\n    x, (os).y = 1, 2\n    eval(s)\n    os.system(c)',
+    expected: ['capability.shell@6', 'capability.eval@5'],
+    lookAlike: 'def f():\n    (a, eval) = 1, 2\n    [b, *open] = xs\n    *compile, = ys\n    eval(s)\n    open(p, "w")\n    compile(src, "f", "exec")',
+  },
+];
+
+describe('scanPyCapabilities: scopes', () => {
+  for (const c of SCOPES) {
+    it(`${c.name} (detected)`, () => assert.deepEqual(hits(c.detected), c.expected));
+    it(`${c.name} (look-alike)`, () => assert.deepEqual(hits(c.lookAlike), c.lookAlikeExpected ?? []));
+  }
+});
+
 describe('scanPyCapabilities: detects capabilities with their line', () => {
   for (const c of DETECTED) it(c.name, () => assert.deepEqual(hits(c.source), c.expected));
 });
@@ -163,6 +290,7 @@ describe('scanPyCapabilities: findings', () => {
     assert.deepEqual(messages, [
       'Runs commands or child processes: loads "subprocess"',
       'Runs commands or child processes: run = sp.run (subprocess.run), called as run(…)',
+      'Runs commands or child processes: run (subprocess.run)',
       'Runs code built at runtime: __builtins__.__dict__.get("eval") (builtins.eval)',
       'Loads a module from a computed name: __builtins__.__dict__.get(…) with a computed name',
     ]);
@@ -199,6 +327,19 @@ describe('scanPyCapabilities: findings', () => {
       `${'a = b.c\n'.repeat(100_000)}${'a()\n'.repeat(100_000)}`,
     ];
     for (const evil of ['open('.repeat(100_000), 'f"{'.repeat(100_000), '('.repeat(200_000), `'''${'a\\'.repeat(200_000)}`, 'a.'.repeat(300_000), stars, ...chains]) {
+      assert.deepEqual(hits(evil), []);
+    }
+  });
+
+  it('stay linear with many and deeply nested scopes', { timeout: 15_000 }, () => {
+    const siblings = `${Array.from({ length: 20_000 }, (_, i) => `def f${i}():\n    from json import loads as eval\n    eval(s)\n`).join('')}eval(z)\n`;
+    assert.deepEqual(hits(siblings), ['capability.eval@60001']);
+    const deepDefs = `${Array.from({ length: 1400 }, (_, i) => `${' '.repeat(i)}def f(x):\n`).join('')}${' '.repeat(1400)}eval(x)\n`;
+    assert.deepEqual(hits(deepDefs), ['capability.eval@1401']);
+    const deepComps = `${'[a for a, b in '.repeat(40_000)}eval(x)${']'.repeat(40_000)}`;
+    assert.deepEqual(hits(deepComps), ['capability.eval@1']);
+    const waits = `${Array.from({ length: 50_000 }, (_, i) => `def g${i}():\n    a = b\n`).join('')}b = os\nimport os\n`;
+    for (const evil of ['[(x for x in '.repeat(100_000), `f = ${'lambda a=1: '.repeat(100_000)}x`, `class A:\n${'    x = y\n'.repeat(200_000)}`, waits]) {
       assert.deepEqual(hits(evil), []);
     }
   });
