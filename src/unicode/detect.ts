@@ -113,7 +113,7 @@ export function decodeTags(text: string): string {
 export function unicodeFindings(text: string, path?: string): Finding[] {
   return detectUnicode(text).map((hit) => ({
     ruleId: UNICODE_RULES[hit.kind].id,
-    severity: severityOf(hit),
+    severity: unicodeSeverity(hit),
     message: messageOf(hit),
     evidence: {
       ...(path === undefined ? {} : { path }),
@@ -231,7 +231,8 @@ function mixedScriptWords(text: string, positions: Positions): UnicodeHit[] {
   return hits;
 }
 
-function severityOf(hit: UnicodeHit): Severity {
+/** The severity of a hit's finding: critical for tag characters that spell text, high for other tag runs and bidi controls, else medium. */
+export function unicodeSeverity(hit: UnicodeHit): Severity {
   switch (hit.kind) {
     case 'tag-characters':
       return (hit.decoded ?? '').trim() === '' ? 'high' : 'critical';

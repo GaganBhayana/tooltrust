@@ -11,3 +11,5 @@ export { CAPABILITY_TOO_LONG_RULE, MAX_CAPABILITY_SOURCE_LENGTH } from './rules/
 export * from './rules/capabilities-js.ts';
 export * from './rules/py-lex.ts';
 export * from './rules/capabilities-py.ts';
+export * from './skills/frontmatter.ts';
+export * from './skills/analyse.ts';
