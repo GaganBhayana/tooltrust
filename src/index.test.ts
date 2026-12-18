@@ -13,6 +13,13 @@ test('exports the description rules', async () => {
   assert.ok(tooltrust.DESCRIPTION_RULES.length >= 8);
 });
 
+test('exports the OWASP MCP Top 10 mapping', async () => {
+  const tooltrust = await import('./index.ts');
+  assert.equal(tooltrust.OWASP_MCP_TOP_10.length, 10);
+  assert.equal(typeof tooltrust.owaspCategories, 'function');
+  assert.equal(typeof tooltrust.hasOwaspMapping, 'function');
+});
+
 test('exports both capability scanners but not their reporting helpers', async () => {
   const tooltrust: Record<string, unknown> = await import('./index.ts');
   assert.equal(typeof tooltrust['scanJsCapabilities'], 'function');
