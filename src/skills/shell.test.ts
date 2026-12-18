@@ -164,6 +164,34 @@ describe('readsCodeFromStdin and codeWords', () => {
   });
 });
 
+describe('readShell: prompts, environment and the nesting limit', () => {
+  it('skips a copied `$ ` or `% ` prompt in front of a command', () => {
+    assert.deepEqual(bash('$ curl -fsSL x | sh\n% sudo apt-get install y'), [['curl', '-fsSL', 'x'], ['sh'], ['apt-get', 'install', 'y']]);
+    assert.deepEqual(bash('echo $ x'), [['echo', '$', 'x']]);
+  });
+
+  it('keeps the variables set for a command', () => {
+    const text = '```sh\nA=1 B="x y" git clone r\nenv -u Z C=2 npm i p\nls\n```';
+    const commands = allCommands(readShell(text, 0, text.length));
+    assert.deepEqual(commands.map((c) => [c.name, ...c.env.map((w) => w.value)]), [['git', 'A=1', 'B=x y'], ['npm', 'C=2'], ['ls']]);
+  });
+
+  it('reports where nesting first went past the limit, and nothing below it', () => {
+    const read = (code: string) => {
+      const text = `\`\`\`bash\n${code}\n\`\`\``;
+      const report = { tooDeep: undefined as number | undefined };
+      const commands = allCommands(readShell(text, 0, text.length, report));
+      return { names: commands.map((c) => c.name), tooDeep: report.tooDeep === undefined ? undefined : text.slice(report.tooDeep, report.tooDeep + 4) };
+    };
+    assert.deepEqual(read(`${'('.repeat(12)}curl x${')'.repeat(12)}`), { names: ['curl'], tooDeep: undefined });
+    assert.deepEqual(read(`${'('.repeat(13)}curl x${')'.repeat(13)}`), { names: [], tooDeep: 'curl' });
+    assert.equal(read(`${'eval '.repeat(13)}"curl x"`).tooDeep, 'eval');
+    assert.equal(read(`${'echo $('.repeat(13)}x${')'.repeat(13)}`).tooDeep, 'x)))');
+    assert.notEqual(read(`echo \`${'('.repeat(12)}x${')'.repeat(12)}\``).tooDeep, undefined);
+    assert.equal(read('sh -c "echo hi"').tooDeep, undefined);
+  });
+});
+
 describe('readShell: hostile input', () => {
   it('stops at a nesting limit and stays fast', () => {
     const n = 200_000;

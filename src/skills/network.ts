@@ -51,8 +51,18 @@ const PACKAGE_SUBCOMMANDS: ReadonlyMap<string, ReadonlySet<string> | null> = new
   ['uvx', null],
 ]);
 const URL = /\b[a-z][a-z0-9+.-]*:\/\/[^\s'"<>]+/i;
-/** A URL over a plain connection at the start of an argument or an option value, unless it is to the local machine. */
-const PLAIN_URL = /(?:^|[=,])((?:http|ftp|git):\/\/(?!(?:localhost|127(?:\.\d{1,3}){3}|\[::1\]|0\.0\.0\.0)(?:[:/]|$))[^\s'"<>]+)/i;
+/** A URL over a plain connection at the start of an argument or an option value. */
+const PLAIN_URL = /(?:^|[=,])((?:http|ftp|git):\/\/[^\s'"<>]+)/i;
+/** Host names of the local machine, as `URL` writes them. */
+const LOCAL_HOST = /^(?:localhost|127(?:\.\d{1,3}){3}|\[::1\]|0\.0\.0\.0)$/;
+/** Environment settings that turn off TLS checks: variable name (upper-cased) and the values that do. */
+const TLS_OFF_ENV: ReadonlyMap<string, (value: string) => boolean> = new Map([
+  ['GIT_SSL_NO_VERIFY', (v: string) => v !== '' && !/^(?:0|false|no|off)$/i.test(v)],
+  ['NODE_TLS_REJECT_UNAUTHORIZED', (v: string) => v === '0'],
+  ['PYTHONHTTPSVERIFY', (v: string) => v === '0'],
+  ['NPM_CONFIG_STRICT_SSL', (v: string) => /^false$/i.test(v)],
+  ['PIP_TRUSTED_HOST', (v: string) => v !== ''],
+]);
 
 /** Whether a command uses the network, and how. Classified by name and subcommand; options are not interpreted. */
 export function networkUse(command: ShellCommand): NetworkUse | undefined {
@@ -146,7 +156,7 @@ function pipedToShell(pipelines: readonly ShellPipeline[], risks: ShellRisk[]): 
   }
 }
 
-/** TLS checks turned off, or a URL over plain `http`, `ftp` or `git`. */
+/** TLS checks turned off by an option or the command's environment, or a URL over plain `http`, `ftp` or `git` to another machine. */
 function insecure(command: ShellCommand): string | undefined {
   const base = commandBase(command.name);
   const args = command.args.map((w) => w.value);
@@ -160,8 +170,22 @@ function insecure(command: ShellCommand): string | undefined {
       /^http\.sslverify=false$/i.test(a),
   );
   if (off !== undefined) return `\`${label(command.name)}\` turns off TLS certificate checks (\`${label(off)}\`)`;
-  const plain = args.map((a) => PLAIN_URL.exec(a)?.[1]).find((u) => u !== undefined);
+  const setting = command.env.map((w) => w.value).find((a) => {
+    const eq = a.indexOf('=');
+    return TLS_OFF_ENV.get(a.slice(0, eq).replace(/\+$/, '').toUpperCase())?.(a.slice(eq + 1)) === true;
+  });
+  if (setting !== undefined) return `\`${label(command.name)}\` turns off TLS certificate checks (\`${label(setting)}\`)`;
+  const plain = args.map((a) => PLAIN_URL.exec(a)?.[1]).find((u) => u !== undefined && !isLocal(u));
   return plain === undefined ? undefined : `\`${label(command.name)}\` fetches over an unencrypted connection: ${label(plain)}`;
+}
+
+/** Whether a URL's host is the local machine. User info is not the host: `http://localhost:1@x/` goes to `x`. */
+function isLocal(url: string): boolean {
+  try {
+    return LOCAL_HOST.test(new globalThis.URL(url).hostname);
+  } catch {
+    return false;
+  }
 }
 
 const WHAT: Readonly<Record<NetworkKind, string>> = { download: 'downloads', clone: 'fetches the Git repository', package: 'installs or runs the package', remote: 'connects to' };

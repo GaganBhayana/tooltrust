@@ -90,6 +90,12 @@ const RULE_TABLE: readonly (readonly [string, readonly OwaspMcpId[]])[] = [
   ['skill.frontmatter-unterminated', ['MCP03:2025']],
   ['skill.frontmatter-duplicate-key', ['MCP03:2025']],
   ['skill.too-long', ['MCP03:2025']],
+  // SKILL.md shell code (TT-006b): code fetched and run unreviewed is a supply-chain and execution
+  // risk; network calls bring code in or send data out; deep nesting hides code like padding does.
+  ['skill.pipe-to-shell', ['MCP04:2025', 'MCP05:2025']],
+  ['skill.insecure-download', ['MCP04:2025']],
+  ['skill.network-call', ['MCP04:2025', 'MCP10:2025']],
+  ['skill.shell-too-deep', ['MCP03:2025']],
 ];
 
 const NONE: readonly OwaspMcpCategory[] = Object.freeze([]);

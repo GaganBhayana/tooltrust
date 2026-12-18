@@ -29,6 +29,8 @@ export interface ShellCommand {
   readonly offset: number;
   /** Run through `sudo` or `doas`. */
   readonly sudo: boolean;
+  /** Variables set for this command only: `NAME=value` words before it or after `env`. */
+  readonly env: readonly ShellWord[];
   readonly source: ShellSource;
   readonly redirects: readonly ShellRedirect[];
   /** Commands this one runs: a subshell body, an `sh -c` or `eval` payload, a heredoc fed to a shell. */
@@ -54,7 +56,15 @@ const NOT_COMMANDS = new Set(['fi', 'done', 'esac', '}', 'for', 'case', 'select'
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*\+?=/;
 const REDIRECT = /(?:\d+|\{[A-Za-z_]\w*\})?(&>>|&>|>>|>&|>\||<<<|<<-|<<|<&|<>|>|<)(?!\()/y;
 /** Nesting deeper than this (substitutions, subshells, payloads) stops the read of that snippet. */
-const MAX_DEPTH = 12;
+export const MAX_SHELL_DEPTH = 12;
+const MAX_DEPTH = MAX_SHELL_DEPTH;
+/** A bare word that is a copied prompt (`$ curl …`), not a command: no command is named `$` or `%`. */
+const PROMPTS = new Set(['$', '%']);
+
+/** What a read left out. `tooDeep` is the offset of the first place nesting passed {@link MAX_SHELL_DEPTH}. */
+export interface ShellReadReport {
+  tooDeep: number | undefined;
+}
 
 /** How an interpreter takes code: options that give it inline, options that make it read stdin, options with a value. */
 interface Interpreter {
@@ -147,12 +157,13 @@ interface Snippet {
  * Reads the commands in `text[start, end)`, a SKILL.md body: shell-tagged fenced blocks, prompt
  * lines of `console` blocks, and (keeping only pipelines that look like commands, such as
  * `curl …` or `./install.sh`) untagged blocks and inline code spans. Other languages and prose
- * are skipped. Offsets are into `text`.
+ * are skipped. Offsets are into `text`. Code nested deeper than {@link MAX_SHELL_DEPTH} is not
+ * read; the first place that happens is put in `report.tooDeep` so callers can report it.
  */
-export function readShell(text: string, start: number, end: number): ShellPipeline[] {
+export function readShell(text: string, start: number, end: number, report: ShellReadReport = { tooDeep: undefined }): ShellPipeline[] {
   const out: ShellPipeline[] = [];
   for (const snippet of snippets(text, start, end)) {
-    const parser = new Parser(text, snippet.start, snippet.end, snippet.source, snippet.source === 'inline', 0, undefined);
+    const parser = new Parser(text, snippet.start, snippet.end, snippet.source, snippet.source === 'inline', 0, undefined, report);
     const pipelines = parser.list(undefined);
     out.push(...(snippet.loose ? pipelines.filter(looksRun) : pipelines));
   }
@@ -283,11 +294,14 @@ class Parser {
   readonly inline: boolean;
   readonly depth: number;
   readonly fixed: number | undefined;
+  /** Shared by every parser of one read: where nesting first went too deep. */
+  readonly report: ShellReadReport;
   /** Code run by a `sudo` command (its `sh -c` payload or heredoc): every command here runs as root. */
   root = false;
 
-  constructor(src: string, start: number, end: number, source: ShellSource, inline: boolean, depth: number, fixed: number | undefined) {
+  constructor(src: string, start: number, end: number, source: ShellSource, inline: boolean, depth: number, fixed: number | undefined, report: ShellReadReport) {
     this.src = src;
+    this.report = report;
     this.pos = start;
     this.end = end;
     this.source = source;
@@ -298,6 +312,15 @@ class Parser {
 
   offset(index: number): number {
     return this.fixed ?? index;
+  }
+
+  /** Records that code at `index` was left unread because it is nested too deeply. */
+  tooDeep(index: number): void {
+    this.report.tooDeep ??= this.offset(index);
+  }
+
+  child(start: number, end: number, inline: boolean): Parser {
+    return new Parser(this.src, start, end, this.source, inline, this.depth + 1, this.fixed, this.report);
   }
 
   /** Reads commands until `stop` (`)`) or the end, joining `|` stages into pipelines. */
@@ -383,9 +406,10 @@ class Parser {
       }
     }
     const command = builder.command;
-    if (command === undefined || this.depth >= MAX_DEPTH || !readsCodeFromStdin(command)) return;
+    if (command === undefined || !readsCodeFromStdin(command)) return;
     if (interpreterOf(command.name) !== SHELL_SPEC && !['source', '.'].includes(commandBase(command.name))) return;
-    const child = new Parser(this.src, bodyStart, bodyEnd, this.source, false, this.depth + 1, this.fixed);
+    if (this.depth >= MAX_DEPTH) return this.tooDeep(bodyStart);
+    const child = this.child(bodyStart, bodyEnd, false);
     child.root = command.sudo;
     command.inner.push(...child.list(undefined));
   }
@@ -393,10 +417,11 @@ class Parser {
   /** The commands of a `$(…)`, `<(…)` or `(…)` starting at `pos`, up to the matching `)`. */
   nested(): ShellPipeline[] {
     if (this.depth >= MAX_DEPTH) {
+      this.tooDeep(this.pos);
       this.pos = this.end;
       return [];
     }
-    const child = new Parser(this.src, this.pos, this.end, this.source, this.inline, this.depth + 1, this.fixed);
+    const child = this.child(this.pos, this.end, this.inline);
     child.root = this.root;
     const pipelines = child.list(')');
     this.pos = child.pos;
@@ -483,10 +508,10 @@ class Parser {
       while (close < this.end && src[close] !== '`') close += src[close] === '\\' ? 2 : 1;
       close = Math.min(close, this.end);
       if (this.depth < MAX_DEPTH) {
-        const child = new Parser(src, start + 1, close, this.source, this.inline, this.depth + 1, this.fixed);
+        const child = this.child(start + 1, close, this.inline);
         child.root = this.root;
         inner.push(...child.list(undefined));
-      }
+      } else this.tooDeep(start);
       this.pos = close + 1;
     } else return undefined;
     return src.slice(start, Math.min(this.pos, this.end));
@@ -536,9 +561,11 @@ class Parser {
     const { words } = builder;
     let i = 0;
     let sudo = this.root;
+    const env: ShellWord[] = [];
     while (i < words.length) {
       const word = words[i]?.value ?? '';
-      if (ASSIGNMENT.test(word) || KEYWORDS.has(word) || word === 'nohup' || word === 'builtin') i++;
+      if (ASSIGNMENT.test(word)) env.push(words[i] as ShellWord);
+      if (ASSIGNMENT.test(word) || KEYWORDS.has(word) || word === 'nohup' || word === 'builtin' || (i === 0 && PROMPTS.has(word))) i++;
       else if (word === 'sudo' || word === 'doas') {
         sudo = true;
         i = skipOptions(words, i + 1, ['-u', '-g', '-U', '-C', '-D', '-h', '-p', '-r', '-t', '-T', '--user', '--group']);
@@ -551,15 +578,16 @@ class Parser {
       else break;
     }
     const first = words[i];
-    const bare = { args: [], offset: words[0]?.offset ?? this.offset(this.pos), sudo, source: this.source, redirects: builder.redirects };
+    const bare = { args: [], offset: words[0]?.offset ?? this.offset(this.pos), sudo, env, source: this.source, redirects: builder.redirects };
     if (first === undefined || NOT_COMMANDS.has(first.value)) {
       return builder.inner.length > 0 || builder.redirects.length > 0 ? { name: '', ...bare, inner: builder.inner } : undefined;
     }
-    const command = { name: first.value, args: words.slice(i + 1), offset: first.offset, sudo, source: this.source, redirects: builder.redirects, inner: builder.inner };
+    const command = { name: first.value, args: words.slice(i + 1), offset: first.offset, sudo, env, source: this.source, redirects: builder.redirects, inner: builder.inner };
     builder.command = command;
-    const payload = this.depth < MAX_DEPTH ? payloadOf(command) : undefined;
-    if (payload !== undefined) {
-      const child = new Parser(payload.value, 0, payload.value.length, this.source, false, this.depth + 1, payload.offset);
+    const payload = payloadOf(command);
+    if (payload !== undefined && this.depth >= MAX_DEPTH) this.tooDeep(payload.offset);
+    else if (payload !== undefined) {
+      const child = new Parser(payload.value, 0, payload.value.length, this.source, false, this.depth + 1, payload.offset, this.report);
       child.root = sudo || commandBase(command.name) === 'su';
       command.inner.push(...child.list(undefined));
     }

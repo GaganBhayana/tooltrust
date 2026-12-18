@@ -8,8 +8,8 @@ import { parseFrontmatter } from './frontmatter.ts';
 import type { Frontmatter, FrontmatterField } from './frontmatter.ts';
 import { allCommands, networkUse, shellRisks } from './network.ts';
 import type { NetworkKind } from './network.ts';
-import { readShell } from './shell.ts';
-import type { ShellCommand, ShellSource } from './shell.ts';
+import { MAX_SHELL_DEPTH, readShell } from './shell.ts';
+import type { ShellCommand, ShellReadReport, ShellSource } from './shell.ts';
 
 /** Problems with the shape of a SKILL.md that the analyser reports itself. */
 export type SkillRuleKind =
@@ -20,7 +20,8 @@ export type SkillRuleKind =
   | 'too-long'
   | 'pipe-to-shell'
   | 'insecure-download'
-  | 'network-call';
+  | 'network-call'
+  | 'shell-too-deep';
 
 /** Rule ids, severities and rationales for {@link SkillRuleKind}. */
 export const SKILL_RULES: Readonly<Record<SkillRuleKind, { readonly id: string; readonly severity: Severity; readonly rationale: string }>> = {
@@ -63,6 +64,11 @@ export const SKILL_RULES: Readonly<Record<SkillRuleKind, { readonly id: string; 
     id: 'skill.network-call',
     severity: 'low',
     rationale: 'Downloads, clones, package installs and remote connections bring in code or send data out, so they should match what the skill says it does.',
+  },
+  'shell-too-deep': {
+    id: 'skill.shell-too-deep',
+    severity: 'medium',
+    rationale: 'Shell code nested deeper than the reader follows (subshells, substitutions, `eval` and `sh -c` payloads) is not checked, and deep nesting is a way to hide what runs.',
   },
 };
 
@@ -133,7 +139,8 @@ export interface SkillAnalysis {
  *
  * Shell code in the body (shell-tagged and untagged fenced blocks, `console` prompts, inline
  * code) is read into commands without running it; network calls are listed, and downloaded code
- * run by a shell, insecure downloads and each network call are reported.
+ * run by a shell, insecure downloads and each network call are reported, and so is shell code
+ * nested too deeply to read.
  */
 export function analyseSkill(text: string, options: AnalyseSkillOptions = {}): SkillAnalysis {
   const maxPerRule = options.maxPerRule ?? 5;
@@ -142,7 +149,8 @@ export function analyseSkill(text: string, options: AnalyseSkillOptions = {}): S
   const source = text.length > MAX_SKILL_LENGTH ? text.slice(0, safeIndex(text, MAX_SKILL_LENGTH)) : text;
   const frontmatter = parseFrontmatter(source);
   const at = new Locator(source);
-  const pipelines = readShell(source, frontmatter.bodyOffset, source.length);
+  const report: ShellReadReport = { tooDeep: undefined };
+  const pipelines = readShell(source, frontmatter.bodyOffset, source.length, report);
   const commands = allCommands(pipelines);
   const found: Finding[] = [
     ...shellRisks(pipelines, commands).map((risk) => {
@@ -154,6 +162,10 @@ export function analyseSkill(text: string, options: AnalyseSkillOptions = {}): S
     ...scanProse(source, (offset) => offset, path, maxPerRule),
     ...frontmatter.fields.flatMap((field) => fieldFindings(source, field, at, path, maxPerRule)),
   ];
+  if (report.tooDeep !== undefined) {
+    const message = `shell code is nested more than ${MAX_SHELL_DEPTH} levels deep; the code inside was not checked`;
+    found.push(make(SKILL_RULES['shell-too-deep'], message, report.tooDeep, at, path));
+  }
   if (source.length < text.length) {
     const message = `SKILL.md is ${text.length} characters; only the first ${source.length} were analysed`;
     found.push(make(SKILL_RULES['too-long'], message, source.length, at, path));
