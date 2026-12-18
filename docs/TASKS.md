@@ -54,7 +54,7 @@ Status values: `todo`, `review (PR #n)`, `done (PR #n)`, `blocked: <reason>`. Si
 - Acceptance: a detection test and a look-alike test per scope kind; the TT-005 and TT-005b cases still pass; scanning stays linear.
 
 ### TT-006 SKILL.md analyser
-- Status: review (PR #9)
+- Status: done (PR #9)
 - Size: M
 - Depends on: TT-002, TT-003
 - Goal: `src/skills/analyse.ts` parses SKILL.md frontmatter and body (BOM, CRLF and lone CR, missing or unclosed frontmatter, repeated keys, YAML scalars with escapes decoded) and runs TT-002/TT-003 on the whole file and on the decoded frontmatter values, with offsets, lines and columns into the original text and a size limit. Listing scripts, commands, network calls and writes moved to TT-006b.
