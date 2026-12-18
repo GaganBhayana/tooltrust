@@ -1,0 +1,340 @@
+import type { Finding, Severity } from '../model.ts';
+import { compareSeverity } from '../model.ts';
+import { cleanLabel } from '../rules/capability-report.ts';
+import { MAX_DESCRIPTION_LENGTH, scanDescription } from '../rules/description.ts';
+import { detectUnicode, revealInvisible, UNICODE_RULES, unicodeFindings, unicodeSeverity } from '../unicode/detect.ts';
+import type { UnicodeHit } from '../unicode/detect.ts';
+import { parseFrontmatter } from './frontmatter.ts';
+import type { Frontmatter, FrontmatterField } from './frontmatter.ts';
+
+/** Problems with the shape of a SKILL.md that the analyser reports itself. */
+export type SkillRuleKind = 'frontmatter-missing' | 'frontmatter-unterminated' | 'missing-field' | 'duplicate-key' | 'too-long';
+
+/** Rule ids, severities and rationales for {@link SkillRuleKind}. */
+export const SKILL_RULES: Readonly<Record<SkillRuleKind, { readonly id: string; readonly severity: Severity; readonly rationale: string }>> = {
+  'frontmatter-missing': {
+    id: 'skill.frontmatter-missing',
+    severity: 'low',
+    rationale: 'A SKILL.md must start with `---` frontmatter; without it there is no name or description to choose the skill by, and loaders reject or guess.',
+  },
+  'frontmatter-unterminated': {
+    id: 'skill.frontmatter-unterminated',
+    severity: 'medium',
+    rationale: 'Frontmatter that is opened but never closed leaves each loader to decide where it ends, so what an agent reads can differ from what a reviewer sees. The whole file is scanned as body.',
+  },
+  'missing-field': {
+    id: 'skill.frontmatter-missing-field',
+    severity: 'low',
+    rationale: '`name` and `description` are required: agents pick a skill by its description, so a skill without one cannot be listed honestly.',
+  },
+  'duplicate-key': {
+    id: 'skill.frontmatter-duplicate-key',
+    severity: 'medium',
+    rationale: 'YAML loaders disagree on a repeated key (the first wins, the last wins or loading fails), so a reviewer can be shown one description and the agent another.',
+  },
+  'too-long': {
+    id: 'skill.too-long',
+    severity: 'medium',
+    rationale: 'Only the start of a very long SKILL.md is scanned, and padding is a way to push instructions past a scanner.',
+  },
+};
+
+/** Only this much of a SKILL.md is analysed; longer text gets a `skill.too-long` finding. */
+export const MAX_SKILL_LENGTH = 200_000;
+
+/** Options for {@link analyseSkill}. */
+export interface AnalyseSkillOptions {
+  /** Path recorded in each finding. Defaults to `SKILL.md`. */
+  readonly path?: string;
+  /** Most findings per rule id. Defaults to 5, so hostile input cannot flood a report. */
+  readonly maxPerRule?: number;
+}
+
+/** What {@link analyseSkill} found in a SKILL.md. */
+export interface SkillAnalysis {
+  readonly frontmatter: Frontmatter;
+  /** The last `name` field, if any. Untrusted text. */
+  readonly name?: string;
+  /** The last `description` field, if any. Untrusted text. */
+  readonly description?: string;
+  /** Offset of the body in the text (see {@link Frontmatter.bodyOffset}). */
+  readonly bodyOffset: number;
+  /** The body: everything after the frontmatter, cut at {@link MAX_SKILL_LENGTH}. */
+  readonly body: string;
+  /** Findings ordered by offset; each has the path, offset, 1-based line and code-point column. */
+  readonly findings: readonly Finding[];
+}
+
+/**
+ * Analyses untrusted SKILL.md text without running anything: splits the frontmatter from the
+ * body, reports missing, unclosed or repeated frontmatter, and runs the Unicode trickery detector
+ * (TT-002) and the instruction-pattern rules (TT-003) on the whole file. Frontmatter values are
+ * also scanned as YAML decodes them, so escapes (`"\u202E"`, `"\x49gnore …"`) and folded lines
+ * cannot hide text. Offsets are UTF-16 indexes into `text`; lines end at `\n`, `\r\n` or `\r`;
+ * columns count code points (a leading byte-order mark included, as the Unicode detector does).
+ * Text past {@link MAX_SKILL_LENGTH} is not analysed and is reported.
+ */
+export function analyseSkill(text: string, options: AnalyseSkillOptions = {}): SkillAnalysis {
+  const maxPerRule = options.maxPerRule ?? 5;
+  if (!Number.isSafeInteger(maxPerRule) || maxPerRule < 1) throw new RangeError(`maxPerRule must be a positive integer, got ${maxPerRule}`);
+  const path = options.path ?? 'SKILL.md';
+  const source = text.length > MAX_SKILL_LENGTH ? text.slice(0, safeIndex(text, MAX_SKILL_LENGTH)) : text;
+  const frontmatter = parseFrontmatter(source);
+  const at = new Locator(source);
+  const found: Finding[] = [
+    ...shapeFindings(frontmatter, at, path),
+    ...unicodeFindings(source, path),
+    ...scanProse(source, (offset) => offset, path, maxPerRule),
+    ...frontmatter.fields.flatMap((field) => fieldFindings(source, field, at, path, maxPerRule)),
+  ];
+  if (source.length < text.length) {
+    const message = `SKILL.md is ${text.length} characters; only the first ${source.length} were analysed`;
+    found.push(make(SKILL_RULES['too-long'], message, source.length, at, path));
+  }
+  const name = lastValue(frontmatter, 'name');
+  const description = lastValue(frontmatter, 'description');
+  return {
+    frontmatter,
+    ...(name === undefined ? {} : { name }),
+    ...(description === undefined ? {} : { description }),
+    bodyOffset: frontmatter.bodyOffset,
+    body: source.slice(frontmatter.bodyOffset),
+    findings: tidy(found, at, maxPerRule),
+  };
+}
+
+function lastValue(frontmatter: Frontmatter, key: string): string | undefined {
+  return frontmatter.fields.findLast((field) => field.key === key)?.value;
+}
+
+/** Findings about the frontmatter itself: missing, unclosed, required fields, repeated keys. */
+function shapeFindings(frontmatter: Frontmatter, at: Locator, path: string): Finding[] {
+  const start = frontmatter.offset;
+  if (frontmatter.status === 'missing') return [make(SKILL_RULES['frontmatter-missing'], 'SKILL.md has no frontmatter: it does not start with a `---` line', start, at, path)];
+  if (frontmatter.status === 'unterminated') {
+    const message = 'Frontmatter is opened with `---` but never closed; the whole file was scanned as body';
+    return [make(SKILL_RULES['frontmatter-unterminated'], message, start, at, path)];
+  }
+  const findings: Finding[] = [];
+  const absent: string[] = [];
+  for (const key of ['name', 'description']) {
+    const field = frontmatter.fields.findLast((f) => f.key === key);
+    if (field === undefined) absent.push(`"${key}"`);
+    else if (field.value.trim() === '') findings.push(make(SKILL_RULES['missing-field'], `Frontmatter "${key}" is empty`, field.offset, at, path));
+  }
+  if (absent.length > 0) findings.push(make(SKILL_RULES['missing-field'], `Frontmatter has no ${absent.join(' or ')} field`, start, at, path));
+  const seen = new Set<string>();
+  for (const field of frontmatter.fields) {
+    if (seen.has(field.key)) findings.push(make(SKILL_RULES['duplicate-key'], `Frontmatter key "${cleanLabel(field.key)}" is given more than once`, field.offset, at, path));
+    seen.add(field.key);
+  }
+  return findings;
+}
+
+/**
+ * The instruction-pattern rules on a field's decoded value, and Unicode trickery that only shows
+ * once escapes are decoded (characters already in the text are found by the whole-file scan).
+ */
+function fieldFindings(text: string, field: FrontmatterField, at: Locator, path: string, maxPerRule: number): Finding[] {
+  const offsetOf = (index: number): number => field.sourceOffsets[Math.min(index, field.sourceOffsets.length - 1)] ?? field.offset;
+  const findings = scanProse(field.value, offsetOf, path, maxPerRule);
+  if (!field.escaped) return findings;
+  for (const hit of detectUnicode(field.value)) {
+    const start = offsetOf(hit.offset);
+    const end = offsetOf(hit.offset + hit.length - 1) + 1;
+    if (!text.slice(start, end).includes('\\')) continue;
+    findings.push({
+      ruleId: UNICODE_RULES[hit.kind].id,
+      severity: unicodeSeverity(hit),
+      message: escapedMessage(field.key, hit),
+      evidence: { path, excerpt: at.excerpt(start), offset: start },
+    });
+  }
+  return findings;
+}
+
+const MAX_DECODED_IN_MESSAGE = 200;
+
+function escapedMessage(key: string, hit: UnicodeHit): string {
+  const where = `Escape sequences in frontmatter "${cleanLabel(key)}" make`;
+  const points = hit.codePoints.join(' ');
+  switch (hit.kind) {
+    case 'tag-characters': {
+      const decoded = hit.decoded ?? '';
+      const shown = decoded.length > MAX_DECODED_IN_MESSAGE ? `${JSON.stringify(decoded.slice(0, MAX_DECODED_IN_MESSAGE))}…` : JSON.stringify(decoded);
+      return `${where} ${hit.codePoints.length} invisible tag characters that spell: ${shown}`;
+    }
+    case 'bidi-control':
+      return `${where} bidirectional control characters ${points}`;
+    case 'zero-width':
+      return `${where} zero-width characters ${points}`;
+    case 'mixed-script':
+      return `${where} the word ${JSON.stringify(hit.word ?? '')}, which mixes Latin with look-alike letters ${points}`;
+  }
+}
+
+/**
+ * Consecutive pieces share this many characters. Once whitespace runs are squeezed (see
+ * {@link squeezeSpace}) every rule's match is far shorter, so a match cut by a boundary is still
+ * found whole. The one exception is an exfiltration URL whose `{…}` placeholders run past this,
+ * which can only straddle a cut on a single line longer than a piece.
+ */
+const PIECE_OVERLAP = 2_000;
+
+/**
+ * Runs the instruction-pattern rules over `text` in overlapping pieces of at most
+ * {@link MAX_DESCRIPTION_LENGTH}, cut after a line break where there is one, so a long file is
+ * scanned in full. Whitespace runs are squeezed first, so blank lines between the words of a
+ * phrase cannot stretch it past the overlap. `offsetOf` maps an index in `text` to an offset in
+ * the SKILL.md. A match in an overlap is found twice at the same offset; {@link tidy} keeps one.
+ */
+function scanProse(text: string, offsetOf: (index: number) => number, path: string, maxPerRule: number): Finding[] {
+  const squeezed = squeezeSpace(text);
+  const prose = squeezed.text;
+  const findings: Finding[] = [];
+  for (let start = 0; start < prose.length; ) {
+    const end = pieceEnd(prose, start);
+    for (const finding of scanDescription(prose.slice(start, end), { path, maxPerRule })) {
+      const index = squeezed.offsets[start + (finding.evidence.offset ?? 0)] ?? text.length;
+      findings.push({ ...finding, evidence: { ...finding.evidence, offset: offsetOf(index) } });
+    }
+    start = end >= prose.length ? end : nextStart(prose, start, end);
+  }
+  return findings;
+}
+
+/**
+ * `text` with each run of whitespace made one character (a line break if the run holds `\n` or
+ * `\r`, else its first character), and the index in `text` of each character kept. The rules
+ * join words with `\s+`, so a phrase padded with blank lines would otherwise be longer than any
+ * overlap between pieces.
+ */
+function squeezeSpace(text: string): { text: string; offsets: Uint32Array } {
+  const offsets = new Uint32Array(text.length);
+  const parts: string[] = [];
+  let length = 0;
+  let from = 0;
+  const keep = (start: number, end: number): void => {
+    for (let i = start; i < end; i++) offsets[length++] = i;
+    parts.push(text.slice(start, end));
+  };
+  for (const run of text.matchAll(/\s+/g)) {
+    keep(from, run.index);
+    offsets[length++] = run.index;
+    parts.push(/[\n\r]/.test(run[0]) ? '\n' : (run[0][0] as string));
+    from = run.index + run[0].length;
+  }
+  keep(from, text.length);
+  return { text: parts.join(''), offsets: offsets.subarray(0, length) };
+}
+
+function pieceEnd(text: string, start: number): number {
+  const limit = start + MAX_DESCRIPTION_LENGTH;
+  if (limit >= text.length) return text.length;
+  const lineBreak = Math.max(text.lastIndexOf('\n', limit - 1), text.lastIndexOf('\r', limit - 1));
+  return lineBreak >= start ? lineBreak + 1 : safeIndex(text, limit);
+}
+
+/** Where the piece after `[start, end)` starts: the first line start in its last {@link PIECE_OVERLAP} characters. */
+function nextStart(text: string, start: number, end: number): number {
+  const from = end - PIECE_OVERLAP;
+  if (from <= start) return end;
+  for (let i = from; i < end - 1; i++) {
+    const code = text.charCodeAt(i);
+    if (code === 0x0a || code === 0x0d) return i + 1;
+  }
+  return safeIndex(text, from);
+}
+
+function make(rule: { readonly id: string; readonly severity: Severity }, message: string, offset: number, at: Locator, path: string): Finding {
+  return { ruleId: rule.id, severity: rule.severity, message, evidence: { path, excerpt: at.excerpt(offset), offset } };
+}
+
+/**
+ * Sets line and column, drops repeats of a rule at one offset, keeps the `maxPerRule` most severe
+ * findings of each rule (earliest first among equals, since one rule can report at several
+ * severities) and orders the result by offset.
+ */
+function tidy(findings: readonly Finding[], at: Locator, maxPerRule: number): Finding[] {
+  const seen = new Set<string>();
+  const perRule = new Map<string, number>();
+  const ranked = [...findings].sort((a, b) => compareSeverity(b.severity, a.severity) || (a.evidence.offset ?? 0) - (b.evidence.offset ?? 0));
+  const kept: Finding[] = [];
+  for (const finding of ranked) {
+    const offset = finding.evidence.offset ?? 0;
+    const key = `${finding.ruleId}@${offset}`;
+    const count = perRule.get(finding.ruleId) ?? 0;
+    if (seen.has(key) || count >= maxPerRule) continue;
+    seen.add(key);
+    perRule.set(finding.ruleId, count + 1);
+    kept.push({ ...finding, evidence: { ...finding.evidence, offset, line: at.line(offset), column: at.column(offset) } });
+  }
+  return kept.sort((a, b) => (a.evidence.offset ?? 0) - (b.evidence.offset ?? 0));
+}
+
+/**
+ * Maps offsets to 1-based lines and code-point columns in constant time per lookup (after a
+ * linear pass), so many findings on one very long line stay cheap.
+ */
+class Locator {
+  readonly #text: string;
+  readonly #lineStarts: number[] = [0];
+  /** Low surrogates of valid pairs before each index, so a column is a subtraction. */
+  readonly #pairsBefore: Uint32Array;
+
+  constructor(text: string) {
+    this.#text = text;
+    this.#pairsBefore = new Uint32Array(text.length + 1);
+    let pairs = 0;
+    for (let i = 0; i < text.length; i++) {
+      const code = text.charCodeAt(i);
+      if (code === 0x0a || (code === 0x0d && text.charCodeAt(i + 1) !== 0x0a)) this.#lineStarts.push(i + 1);
+      this.#pairsBefore[i] = pairs;
+      if (code >= 0xdc00 && code <= 0xdfff && i > 0 && isHighSurrogate(text.charCodeAt(i - 1))) pairs++;
+    }
+    this.#pairsBefore[text.length] = pairs;
+  }
+
+  line(offset: number): number {
+    return this.#lineIndex(offset) + 1;
+  }
+
+  column(offset: number): number {
+    const start = this.#lineStarts[this.#lineIndex(offset)] ?? 0;
+    return offset - start - ((this.#pairsBefore[offset] ?? 0) - (this.#pairsBefore[start] ?? 0)) + 1;
+  }
+
+  /** The line around `offset`, cut to a window, with invisible characters spelled out. */
+  excerpt(offset: number): string {
+    const index = this.#lineIndex(offset);
+    const lineStart = this.#lineStarts[index] ?? 0;
+    const next = this.#lineStarts[index + 1];
+    let lineEnd = next ?? this.#text.length;
+    if (next !== undefined) lineEnd -= this.#text[next - 2] === '\r' && this.#text[next - 1] === '\n' ? 2 : 1;
+    const start = safeIndex(this.#text, Math.max(lineStart, offset - 40));
+    const end = safeIndex(this.#text, Math.min(lineEnd, offset + 80));
+    const shown = `${start > lineStart ? '…' : ''}${this.#text.slice(start, end)}${end < lineEnd ? '…' : ''}`;
+    return revealInvisible(shown).replace(/[\u2028\u2029]/g, ' ');
+  }
+
+  #lineIndex(offset: number): number {
+    let low = 0;
+    let high = this.#lineStarts.length - 1;
+    while (low < high) {
+      const mid = (low + high + 1) >> 1;
+      if ((this.#lineStarts[mid] ?? 0) <= offset) low = mid;
+      else high = mid - 1;
+    }
+    return low;
+  }
+}
+
+function isHighSurrogate(code: number): boolean {
+  return code >= 0xd800 && code <= 0xdbff;
+}
+
+/** Moves an index off the low half of a surrogate pair so slicing never splits one. */
+function safeIndex(text: string, index: number): number {
+  const code = text.charCodeAt(index);
+  return code >= 0xdc00 && code <= 0xdfff && index > 0 && isHighSurrogate(text.charCodeAt(index - 1)) ? index - 1 : index;
+}

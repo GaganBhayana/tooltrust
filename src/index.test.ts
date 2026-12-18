@@ -27,3 +27,11 @@ test('exports both capability scanners but not their reporting helpers', async (
   assert.equal(tooltrust['MAX_CAPABILITY_SOURCE_LENGTH'], 5_000_000);
   assert.equal(tooltrust['capabilityFindings'], undefined);
 });
+
+test('exports the SKILL.md analyser and frontmatter parser', async () => {
+  const tooltrust: Record<string, unknown> = await import('./index.ts');
+  assert.equal(typeof tooltrust['analyseSkill'], 'function');
+  assert.equal(typeof tooltrust['parseFrontmatter'], 'function');
+  assert.equal(typeof tooltrust['unicodeSeverity'], 'function');
+  assert.equal(tooltrust['MAX_SKILL_LENGTH'], 200_000);
+});

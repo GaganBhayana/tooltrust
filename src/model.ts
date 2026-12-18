@@ -58,6 +58,8 @@ export interface FindingEvidence {
   /** Character offset of the excerpt in its source, if known. */
   readonly offset?: number;
   readonly line?: number;
+  /** 1-based column of `offset`, in code points from the start of its line, if known. */
+  readonly column?: number;
 }
 
 /** One result from a rule. */

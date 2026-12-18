@@ -42,7 +42,9 @@ Later: an MCP server agents can query before installing; maintainer appeals and 
 crawlers ─► package queue ─► fetch + unpack ─► static analysers ─► (dynamic sandbox for selected) ─► LLM classifier ─► grader ─► store ─► site + API + badges
 ```
 
-Pure logic in `src/manifest/`, `src/rules/`, `src/unicode/`, `src/grade/`, `src/diff/`; crawlers and sandbox on forge-core.
+Pure logic in `src/manifest/`, `src/rules/`, `src/unicode/`, `src/skills/`, `src/grade/`, `src/diff/`; crawlers and sandbox on forge-core.
+
+The SKILL.md analyser (`src/skills/`) reads frontmatter with a small YAML subset of its own (plain, quoted and block scalars, nested values kept as text) rather than a YAML dependency: skill metadata needs no more, and a linear reader that never throws is safer on hostile input. Frontmatter values are scanned both as written and as YAML decodes them, so escapes such as `"\u202E"` cannot hide text.
 
 ## Grading rubric (v0 draft)
 

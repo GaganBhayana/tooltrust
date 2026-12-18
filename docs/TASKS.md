@@ -54,11 +54,18 @@ Status values: `todo`, `review (PR #n)`, `done (PR #n)`, `blocked: <reason>`. Si
 - Acceptance: a detection test and a look-alike test per scope kind; the TT-005 and TT-005b cases still pass; scanning stays linear.
 
 ### TT-006 SKILL.md analyser
-- Status: todo
+- Status: done (PR #9)
 - Size: M
 - Depends on: TT-002, TT-003
-- Goal: `src/skills/analyse.ts` parses SKILL.md frontmatter and body, lists referenced scripts and commands, network calls, writes outside the skill folder, and runs TT-002/TT-003 on the body.
+- Goal: `src/skills/analyse.ts` parses SKILL.md frontmatter and body (BOM, CRLF and lone CR, missing or unclosed frontmatter, repeated keys, YAML scalars with escapes decoded) and runs TT-002/TT-003 on the whole file and on the decoded frontmatter values, with offsets, lines and columns into the original text and a size limit. Listing scripts, commands, network calls and writes moved to TT-006b.
 - Acceptance: tests with benign and risky skill fixtures.
+
+### TT-006b SKILL.md commands, scripts, network calls and outside writes
+- Status: todo
+- Size: M
+- Depends on: TT-006
+- Goal: extend `src/skills/analyse.ts` to list, from shell code blocks and inline code in the body, the commands a skill runs, the scripts it references (with whether each ships in the skill's files), network calls (`curl`, `wget`, package installs, `git clone` …), downloaded code piped into a shell (`curl … | sh`, `bash <(curl …)`), and writes outside the skill folder (redirects, `tee`, `cp`/`mv`, `rm`, `curl -o` … to absolute, home, `..` or system paths, sensitive targets such as shell rc files and `~/.ssh` rated higher), each with a finding where it is risky.
+- Acceptance: tests with benign and risky skill fixtures, including heredocs, line continuations, `sudo`/`env` prefixes, `sh -c '…'` payloads and look-alikes that must not fire (`/dev/null`, paths inside the folder, URLs in prose).
 
 ### TT-007 OWASP MCP Top 10 mapping
 - Status: review (PR #10)
@@ -130,7 +137,7 @@ Crawlers take an injected `fetchJson(url)` / `fetchBytes(url)` function that ret
 ### TT-015 Static pipeline and scan store
 - Status: todo
 - Size: M
-- Depends on: TT-005, TT-006, TT-008, TT-014
+- Depends on: TT-005, TT-006, TT-006b, TT-008, TT-014
 - Goal: `src/pipeline/static.ts` runs the capability rules by file type, the Unicode detector on text files and the SKILL.md analyser on an unpacked file map, then grades the result. It returns a scan record `{ package, rulesetVersion, findings, grade, scannedAt }`. `src/store/` defines a `ScanStore` interface with in-memory and file implementations (`data/scans/<ecosystem>/<name>/<version>.json`, names encoded so they can't escape the folder); storing the same package version and ruleset twice is a no-op.
 - Acceptance: tests that scan fixture packages end to end, a scoped npm name and a hostile name stored safely, and the idempotent re-store.
 
