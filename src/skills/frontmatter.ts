@@ -3,6 +3,7 @@ export type FrontmatterStatus = 'ok' | 'missing' | 'unterminated';
 
 /** One top-level `key: value` entry of SKILL.md frontmatter. */
 export interface FrontmatterField {
+  /** The key as YAML reads it: quotes removed and escapes decoded. */
   readonly key: string;
   /** Offset of the key's line in the text. */
   readonly offset: number;
@@ -106,19 +107,58 @@ function parseFields(text: string, lines: readonly Line[]): FrontmatterField[] {
 function keyOf(text: string, line: Line): { name: string; valueStart: number } | undefined {
   const raw = text.slice(line.start, line.end);
   if (raw === '' || continues(text, line) || raw.startsWith('#') || raw === '-' || raw.startsWith('- ')) return undefined;
+  if (raw[0] === '"' || raw[0] === "'") return quotedKey(text, line);
   const colon = /:(?=[ \t]|$)/.exec(raw);
   if (colon === null) return undefined;
   let end = colon.index;
   while (end > 0 && (raw.charCodeAt(end - 1) === SPACE || raw.charCodeAt(end - 1) === TAB)) end--;
-  let name = raw.slice(0, end);
-  if (name.length >= 2 && (name[0] === '"' || name[0] === "'") && name.at(-1) === name[0]) name = name.slice(1, -1);
-  return { name, valueStart: line.start + colon.index + 1 };
+  return { name: raw.slice(0, end), valueStart: line.start + colon.index + 1 };
 }
 
-/** The decoded value with the text offset of each UTF-16 unit. */
+/**
+ * A quoted key, read to its closing quote on the same line and decoded as YAML does (`''` in
+ * single quotes, escapes in double quotes), so `"descr\x69ption"` is the key `description`.
+ */
+function quotedKey(text: string, line: Line): { name: string; valueStart: number } | undefined {
+  const quote = text[line.start] as string;
+  const parts: string[] = [];
+  let k = line.start + 1;
+  for (;;) {
+    if (k >= line.end) return undefined; // never closed: YAML keeps a key on one line
+    const ch = text[k];
+    if (ch === quote) {
+      if (quote === "'" && text[k + 1] === "'") {
+        parts.push("'");
+        k += 2;
+        continue;
+      }
+      break;
+    }
+    if (quote === '"' && ch === '\\') {
+      const escape = escapeAt(text, k, line.end);
+      parts.push(escape?.text ?? '\\');
+      k += escape?.length ?? 1;
+      continue;
+    }
+    let run = k + 1;
+    while (run < line.end && text[run] !== quote && !(quote === '"' && text[run] === '\\')) run++;
+    parts.push(text.slice(k, run));
+    k = run;
+  }
+  // After a quoted key the `:` may touch the value (`"a":b`); a stricter loader rejects that, a looser one reads it.
+  const colon = skipBlanks(text, k + 1, line.end);
+  if (text[colon] !== ':') return undefined;
+  return { name: parts.join(''), valueStart: colon + 1 };
+}
+
+/**
+ * The decoded value with the text offset of each UTF-16 unit. Pieces are kept in an array and
+ * joined once, so trimming at every line break never re-copies what came before.
+ */
 class Value {
   readonly #source: string;
-  text = '';
+  readonly #parts: string[] = [];
+  #length = 0;
   readonly offsets: number[] = [];
   escaped = false;
 
@@ -126,25 +166,34 @@ class Value {
     this.#source = source;
   }
 
+  get text(): string {
+    if (this.#parts.length > 1) this.#parts.splice(0, this.#parts.length, this.#parts.join(''));
+    return this.#parts[0] ?? '';
+  }
+
+  get isEmpty(): boolean {
+    return this.#length === 0;
+  }
+
   /** Appends `source[from, to)` as is. */
   verbatim(from: number, to: number): void {
     for (let i = from; i < to; i++) this.offsets.push(i);
-    this.text += this.#source.slice(from, to);
+    this.#append(this.#source.slice(from, to));
   }
 
   /** Appends text that is not in the source as written (an escape, a folded break), mapped to `at`. */
   made(text: string, at: number): void {
     for (let i = 0; i < text.length; i++) this.offsets.push(at);
-    this.text += text;
+    this.#append(text);
   }
 
   /** Drops trailing spaces and tabs copied from the source (not ones made by escapes). */
   trimCopiedBlanks(): void {
-    let n = this.text.length;
+    let n = this.#length;
     while (n > 0) {
       const at = this.offsets[n - 1] as number;
       const code = this.#source.charCodeAt(at);
-      if ((code !== SPACE && code !== TAB) || this.text.charCodeAt(n - 1) !== code) break;
+      if ((code !== SPACE && code !== TAB) || this.#lastCode(this.#length - n) !== code) break;
       n--;
     }
     this.#cut(n);
@@ -152,13 +201,34 @@ class Value {
 
   /** Drops trailing line breaks. */
   trimBreaks(): void {
-    let n = this.text.length;
-    while (n > 0 && this.text.charCodeAt(n - 1) === 0x0a) n--;
+    let n = this.#length;
+    while (n > 0 && this.#lastCode(this.#length - n) === 0x0a) n--;
     this.#cut(n);
   }
 
+  #append(text: string): void {
+    if (text === '') return;
+    this.#parts.push(text);
+    this.#length += text.length;
+  }
+
+  /** The code unit `back` places before the end. Only reached for trailing units, so the walk is short. */
+  #lastCode(back: number): number {
+    for (let p = this.#parts.length - 1; p >= 0; p--) {
+      const part = this.#parts[p] as string;
+      if (back < part.length) return part.charCodeAt(part.length - 1 - back);
+      back -= part.length;
+    }
+    return -1;
+  }
+
   #cut(n: number): void {
-    this.text = this.text.slice(0, n);
+    while (this.#length > n) {
+      const part = this.#parts.pop() as string;
+      const keep = part.length - (this.#length - n);
+      this.#length -= part.length;
+      if (keep > 0) this.#append(part.slice(0, keep));
+    }
     this.offsets.length = n;
   }
 }
@@ -299,7 +369,7 @@ function readBlock(text: string, lines: readonly Line[], i: number, literal: boo
       continue;
     }
     if (indent < 0) indent = content - line.start;
-    if (value.text !== '') value.made(literal ? '\n'.repeat(breaks + 1) : breaks > 0 ? '\n'.repeat(breaks) : ' ', line.start);
+    if (!value.isEmpty) value.made(literal ? '\n'.repeat(breaks + 1) : breaks > 0 ? '\n'.repeat(breaks) : ' ', line.start);
     value.verbatim(Math.min(line.start + indent, content), line.end);
     breaks = 0;
   }
@@ -316,7 +386,7 @@ function readNested(text: string, lines: readonly Line[], i: number, value: Valu
     if (!continues(text, line) && !item) break;
     const content = skipBlanks(text, line.start, line.end);
     if (content === line.end) continue;
-    if (value.text !== '') value.made('\n', line.start);
+    if (!value.isEmpty) value.made('\n', line.start);
     value.verbatim(content, line.end);
   }
   return j;

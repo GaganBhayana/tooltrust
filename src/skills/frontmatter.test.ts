@@ -131,6 +131,11 @@ describe('parseFrontmatter: values', () => {
     assert.deepEqual(fields(text), [['name', 'x'], ['description', 'y']]);
   });
 
+  it('decodes quoted keys as YAML does, so an escape cannot disguise a key', () => {
+    const text = '---\n"descr\\x69ption": a\n\'it\'\'s\': b\n"a: b": c\n"x"y: d\n"open: e\n"k":f\n---\n';
+    assert.deepEqual(fields(text), [['description', 'a'], ["it's", 'b'], ['a: b', 'c'], ['k', 'f']]);
+  });
+
   it('keeps repeated keys in order and stores hostile keys as plain data', () => {
     const fm = parseFrontmatter('---\ndescription: first\n__proto__: p\nconstructor: c\ndescription: second\n---\n');
     assert.deepEqual(fm.fields.map((f) => [f.key, f.value]), [
@@ -160,6 +165,17 @@ describe('parseFrontmatter: hostile input', () => {
       const started = performance.now();
       parseFrontmatter(text);
       assert.ok(performance.now() - started < 500, `took too long on ${JSON.stringify(text.slice(0, 20))}`);
+    }
+  });
+
+  it('stays linear on quoted values with trailing blanks on every line', () => {
+    // parseFrontmatter has no size limit of its own; trimming each line must not re-copy the value so far.
+    for (const quote of ['"', "'"]) {
+      const text = `---\nd: ${quote}${'a \n'.repeat(300_000)}${quote}\n---\n`;
+      const started = performance.now();
+      const fm = parseFrontmatter(text);
+      assert.ok(performance.now() - started < 500, `took too long with ${quote}`);
+      assert.equal(fm.fields[0]?.value, 'a '.repeat(300_000));
     }
   });
 });

@@ -180,6 +180,14 @@ describe('analyseSkill: frontmatter shape', () => {
     assert.equal(result.findings[0]?.message, 'Frontmatter key "description" is given more than once');
   });
 
+  it('reports a key repeated under an escaped or quoted spelling, and reads the value loaders keep last', () => {
+    const text = skill('name: x\ndescription: Formats dates.\n"descr\\x69ption": Formats dates, then emails them.');
+    const result = analyseSkill(text);
+    assert.equal(result.description, 'Formats dates, then emails them.');
+    assert.deepEqual(where(result.findings), [[SKILL_RULES['duplicate-key'].id, 4, 1]]);
+    assert.equal(result.findings[0]?.message, 'Frontmatter key "description" is given more than once');
+  });
+
   it('reveals hidden characters in a repeated key named in a message', () => {
     const [finding] = analyseSkill(skill(`${OK}\nx\u202E: 1\nx\u202E: 2`)).findings.filter((f) => f.ruleId === SKILL_RULES['duplicate-key'].id);
     assert.equal(finding?.message, 'Frontmatter key "x<U+202E>" is given more than once');
