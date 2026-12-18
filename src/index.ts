@@ -17,3 +17,4 @@ export * from './skills/analyse.ts';
 // Only the types the analysis returns; the shell reader stays internal to the analyser.
 export type { NetworkKind } from './skills/network.ts';
 export type { ShellSource } from './skills/shell.ts';
+export * from './grade/grade.ts';

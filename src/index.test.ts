@@ -35,3 +35,10 @@ test('exports the SKILL.md analyser and frontmatter parser', async () => {
   assert.equal(typeof tooltrust['unicodeSeverity'], 'function');
   assert.equal(tooltrust['MAX_SKILL_LENGTH'], 200_000);
 });
+
+test('exports the grader', async () => {
+  const tooltrust: Record<string, unknown> = await import('./index.ts');
+  assert.equal(typeof tooltrust['gradeFindings'], 'function');
+  assert.equal(typeof tooltrust['letterFor'], 'function');
+  assert.equal(tooltrust['RUBRIC_VERSION'], 'v0');
+});
