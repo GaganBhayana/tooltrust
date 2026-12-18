@@ -89,7 +89,7 @@ Status values: `todo`, `review (PR #n)`, `done (PR #n)`, `blocked: <reason>`. Si
 - Acceptance: tests for boundaries and caps.
 
 ### TT-009 Version diff for rug-pull detection
-- Status: review
+- Status: review (PR #14)
 - Size: S
 - Depends on: TT-001
 - Goal: `src/diff/versions.ts` compares two manifests: tools added/removed, description changes (with a word diff), new capabilities; flags silent risk increases.
