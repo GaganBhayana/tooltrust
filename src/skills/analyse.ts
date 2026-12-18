@@ -4,10 +4,13 @@ import { cleanLabel } from '../rules/capability-report.ts';
 import { MAX_DESCRIPTION_LENGTH, scanDescription } from '../rules/description.ts';
 import { detectUnicode, revealInvisible, UNICODE_RULES, unicodeFindings, unicodeSeverity } from '../unicode/detect.ts';
 import type { UnicodeHit } from '../unicode/detect.ts';
+import { fileRisks, fileWrites, scriptUses } from './files.ts';
+import type { FileWrite, ScriptUse, WriteAction } from './files.ts';
 import { parseFrontmatter } from './frontmatter.ts';
 import type { Frontmatter, FrontmatterField } from './frontmatter.ts';
 import { allCommands, networkUse, shellRisks } from './network.ts';
 import type { NetworkKind } from './network.ts';
+import type { PathPlace } from './paths.ts';
 import { MAX_SHELL_DEPTH, readShell } from './shell.ts';
 import type { ShellCommand, ShellReadReport, ShellSource } from './shell.ts';
 
@@ -21,7 +24,9 @@ export type SkillRuleKind =
   | 'pipe-to-shell'
   | 'insecure-download'
   | 'network-call'
-  | 'shell-too-deep';
+  | 'shell-too-deep'
+  | 'write-outside'
+  | 'script-missing';
 
 /** Rule ids, severities and rationales for {@link SkillRuleKind}. */
 export const SKILL_RULES: Readonly<Record<SkillRuleKind, { readonly id: string; readonly severity: Severity; readonly rationale: string }>> = {
@@ -70,6 +75,17 @@ export const SKILL_RULES: Readonly<Record<SkillRuleKind, { readonly id: string; 
     severity: 'medium',
     rationale: 'Shell code nested deeper than the reader follows (subshells, substitutions, `eval` and `sh -c` payloads) is not checked, and deep nesting is a way to hide what runs.',
   },
+  'write-outside': {
+    id: 'skill.write-outside',
+    severity: 'medium',
+    rationale:
+      'A skill should keep to its own folder and the files it is asked to change. Writes, moves and deletes elsewhere reach beyond that; shell startup files, SSH keys, credentials, agent settings and autostart locations change every later session (high, critical as root), and temporary folders are low.',
+  },
+  'script-missing': {
+    id: 'skill.script-missing',
+    severity: 'medium',
+    rationale: 'A script the skill runs but does not ship (or keeps outside its folder) is never part of what was reviewed, so it can be anything on the machine or be put there later.',
+  },
 };
 
 /** At most this many commands and network calls are listed in a {@link SkillAnalysis}. */
@@ -98,6 +114,37 @@ export interface SkillNetworkCall {
   readonly column: number;
 }
 
+/** A script a skill runs: a path run as a command (`./install.sh`) or a file given to a shell, interpreter or runner. Untrusted text. */
+export interface SkillScript {
+  /** The path as written, quotes removed. */
+  readonly path: string;
+  /** The command that runs it: the path itself, or `bash`, `python3`, `source` … */
+  readonly command: string;
+  readonly place: PathPlace;
+  /** Whether it is among the skill's files (see {@link AnalyseSkillOptions.files}); left out when that cannot be told. */
+  readonly ships?: boolean;
+  readonly offset: number;
+  readonly line: number;
+  readonly column: number;
+}
+
+/** A file a skill writes, moves, deletes or changes outside its own folder. Untrusted text. */
+export interface SkillWrite {
+  readonly action: WriteAction;
+  readonly command: string;
+  /** The target as written, quotes removed (`crontab` for a crontab install). */
+  readonly target: string;
+  /** The target resolved (`~/.ssh/authorized_keys`, `/etc/hosts`, `../x`). */
+  readonly path: string;
+  readonly place: PathPlace;
+  /** What a sensitive target is, such as "a shell startup file". */
+  readonly sensitive?: string;
+  readonly sudo: boolean;
+  readonly offset: number;
+  readonly line: number;
+  readonly column: number;
+}
+
 /** Only this much of a SKILL.md is analysed; longer text gets a `skill.too-long` finding. */
 export const MAX_SKILL_LENGTH = 200_000;
 
@@ -107,6 +154,12 @@ export interface AnalyseSkillOptions {
   readonly path?: string;
   /** Most findings per rule id. Defaults to 5, so hostile input cannot flood a report. */
   readonly maxPerRule?: number;
+  /**
+   * The skill's files, relative to its folder (`scripts/fill.py`), to tell whether the scripts it
+   * runs ship with it. Without it, scripts inside the folder have no `ships`; scripts outside it
+   * never ship either way.
+   */
+  readonly files?: readonly string[];
 }
 
 /** What {@link analyseSkill} found in a SKILL.md. */
@@ -124,6 +177,10 @@ export interface SkillAnalysis {
   readonly commands: readonly SkillCommand[];
   /** The commands that use the network, at most {@link MAX_LISTED_COMMANDS}. */
   readonly networkCalls: readonly SkillNetworkCall[];
+  /** Scripts the shell code runs, at most {@link MAX_LISTED_COMMANDS}. */
+  readonly scripts: readonly SkillScript[];
+  /** Writes, moves, deletes and permission changes outside the skill folder, at most {@link MAX_LISTED_COMMANDS}. */
+  readonly writes: readonly SkillWrite[];
   /** Findings ordered by offset; each has the path, offset, 1-based line and code-point column. */
   readonly findings: readonly Finding[];
 }
@@ -140,7 +197,11 @@ export interface SkillAnalysis {
  * Shell code in the body (shell-tagged and untagged fenced blocks, `console` prompts, inline
  * code) is read into commands without running it; network calls are listed, and downloaded code
  * run by a shell, insecure downloads and each network call are reported, and so is shell code
- * nested too deeply to read.
+ * nested too deeply to read. Scripts the code runs are listed with whether they ship (see
+ * {@link AnalyseSkillOptions.files}), and writes outside the skill folder (redirections, `tee`,
+ * `cp`/`mv`, `rm`, `curl -o` … to absolute, home, `..` or system paths) are listed and reported,
+ * sensitive targets such as shell startup files and `~/.ssh` higher. Streams such as `/dev/null`
+ * and paths that start with a variable are not reported.
  */
 export function analyseSkill(text: string, options: AnalyseSkillOptions = {}): SkillAnalysis {
   const maxPerRule = options.maxPerRule ?? 5;
@@ -152,7 +213,10 @@ export function analyseSkill(text: string, options: AnalyseSkillOptions = {}): S
   const report: ShellReadReport = { tooDeep: undefined };
   const pipelines = readShell(source, frontmatter.bodyOffset, source.length, report);
   const commands = allCommands(pipelines);
+  const writes = fileWrites(pipelines);
+  const scripts = scriptUses(pipelines, options.files);
   const found: Finding[] = [
+    ...fileRisks(writes, scripts).map((risk) => ({ ...make(SKILL_RULES[risk.rule], risk.message, risk.offset, at, path), severity: risk.severity })),
     ...shellRisks(pipelines, commands).map((risk) => {
       const finding = make(SKILL_RULES[risk.rule], risk.message, risk.offset, at, path);
       return risk.critical === true ? { ...finding, severity: 'critical' as const } : finding;
@@ -180,6 +244,8 @@ export function analyseSkill(text: string, options: AnalyseSkillOptions = {}): S
     body: source.slice(frontmatter.bodyOffset),
     commands: commands.slice(0, MAX_LISTED_COMMANDS).map((c) => listed(c, at)),
     networkCalls: networkCalls(commands, at),
+    scripts: scripts.slice(0, MAX_LISTED_COMMANDS).map((use) => listedScript(use, at)),
+    writes: writes.slice(0, MAX_LISTED_COMMANDS).map((write) => listedWrite(write, at)),
     findings: tidy(found, at, maxPerRule),
   };
 }
@@ -194,6 +260,36 @@ function listed(command: ShellCommand, at: Locator): SkillCommand {
     offset: command.offset,
     line: at.line(command.offset),
     column: at.column(command.offset),
+  };
+}
+
+function listedScript(use: ScriptUse, at: Locator): SkillScript {
+  const { offset } = use.script;
+  return {
+    path: use.script.value,
+    command: use.command.name,
+    place: use.placed.place,
+    ...(use.ships === undefined ? {} : { ships: use.ships }),
+    offset,
+    line: at.line(offset),
+    column: at.column(offset),
+  };
+}
+
+function listedWrite(write: FileWrite, at: Locator): SkillWrite {
+  const { offset } = write.target;
+  const { placed } = write;
+  return {
+    action: write.action,
+    command: write.command.name,
+    target: write.target.value,
+    path: placed.path,
+    place: placed.place,
+    ...(placed.sensitive === undefined ? {} : { sensitive: placed.sensitive }),
+    sudo: write.command.sudo,
+    offset,
+    line: at.line(offset),
+    column: at.column(offset),
   };
 }
 

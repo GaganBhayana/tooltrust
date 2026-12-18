@@ -96,6 +96,10 @@ const RULE_TABLE: readonly (readonly [string, readonly OwaspMcpId[]])[] = [
   ['skill.insecure-download', ['MCP04:2025']],
   ['skill.network-call', ['MCP04:2025', 'MCP10:2025']],
   ['skill.shell-too-deep', ['MCP03:2025']],
+  // SKILL.md files (TT-006c): writes outside the folder reach past the skill's scope (startup
+  // files and agent settings persist); a script that does not ship is code nobody reviewed.
+  ['skill.write-outside', ['MCP02:2025']],
+  ['skill.script-missing', ['MCP04:2025']],
 ];
 
 const NONE: readonly OwaspMcpCategory[] = Object.freeze([]);

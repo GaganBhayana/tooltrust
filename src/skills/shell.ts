@@ -141,6 +141,26 @@ export function codeWords(command: ShellCommand): ShellWord[] {
   return words;
 }
 
+/**
+ * The script file a shell or interpreter is given (`bash -e setup.sh`, `python3 -u tool.py`,
+ * `node --require x run.js`), or the file `source` or `.` reads. Undefined when the command runs
+ * inline code (`-c`, `-e`, `-m`), reads its standard input, or is not a shell or interpreter.
+ */
+export function scriptOperand(command: ShellCommand): ShellWord | undefined {
+  const base = commandBase(command.name);
+  if (base === 'source' || base === '.') return command.args[0];
+  const spec = interpreterOf(command.name);
+  if (spec === undefined) return undefined;
+  for (let i = 0; i < command.args.length; i++) {
+    const word = command.args[i] as ShellWord;
+    if (word.value === '--') return command.args[i + 1];
+    if (!isOption(word.value, spec)) return word;
+    if (spec.inline.test(word.value) || spec.stdin?.test(word.value) === true) return undefined;
+    if (spec.valued.has(word.value)) i++;
+  }
+  return undefined;
+}
+
 function isOption(arg: string, spec: Interpreter): boolean {
   return arg.length > 1 && (arg.startsWith('-') || (spec === SHELL_SPEC && arg.startsWith('+')));
 }
