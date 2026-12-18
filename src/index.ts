@@ -4,6 +4,7 @@ export const VERSION = '0.0.0';
 export * from './model.ts';
 export * from './unicode/detect.ts';
 export * from './rules/description.ts';
+export * from './rules/owasp.ts';
 export * from './rules/js-mask.ts';
 // Only the shared types and limits; the reporting helpers stay internal to the scanners.
 export type { Capability, CapabilityRule, CapabilityScanOptions } from './rules/capability-report.ts';
