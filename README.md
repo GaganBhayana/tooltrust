@@ -6,6 +6,10 @@ A public trust index for MCP servers and agent skills: continuous static and san
 
 > Status: pre-alpha, built in public. Follow progress in [docs/TASKS.md](docs/TASKS.md); the full plan is in [docs/PLAN.md](docs/PLAN.md).
 
+## Standards
+
+Every rule id maps to the [OWASP MCP Top 10](https://owasp.org/www-project-mcp-top-10/) categories it evidences, or explicitly to none: `owaspCategories('capability.shell')` returns MCP02:2025 and MCP05:2025 with links. The table is in `src/rules/owasp.ts`, and a test fails when a rule has no mapping.
+
 ## Development
 
 Requires Node 22.18 or newer. No build step is needed for development: Node runs the TypeScript sources directly.
