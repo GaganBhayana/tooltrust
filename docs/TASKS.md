@@ -82,7 +82,7 @@ Status values: `todo`, `review (PR #n)`, `done (PR #n)`, `blocked: <reason>`. Si
 - Acceptance: every rule id in the repo has a mapping or an explicit "none" (test enumerates rules).
 
 ### TT-008 Grader
-- Status: todo
+- Status: review
 - Size: S
 - Depends on: TT-001
 - Goal: `src/grade/grade.ts` implements the rubric in PLAN.md with per-rule caps and the tool-poisoning cap; returns score, letter and the deduction breakdown.

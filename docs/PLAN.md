@@ -52,6 +52,13 @@ Shell code in a SKILL.md body is read the same way, with a small Bash reader of 
 
 Start at 100; deductions by finding severity (critical −40, high −20, medium −8, low −2), capped per rule; any confirmed tool-poisoning text caps the grade at D; unknown dynamic behaviour shows "not yet run" rather than guessing. A ≥ 90, B ≥ 80, C ≥ 65, D ≥ 50, else F.
 
+The grader (`src/grade/grade.ts`, `gradeFindings`) implements this rubric as `v0` and records the version with every grade:
+
+- Each finding costs the points for its own severity (info costs nothing). A rule's findings add up, but a rule costs at most twice its most severe finding (a low rule at most 4, a critical rule at most 80), so one noisy rule cannot sink a version alone while a second serious hit still counts. The scanners already report at most a few findings per rule.
+- Until the LLM classifier confirms findings, "confirmed tool poisoning" means a high or critical finding whose rule maps to OWASP MCP03:2025 (Tool Poisoning); callers can pass their own test. It caps the score at 64, the top of D, and the rule ids are listed with the grade.
+- The score floor is 0. Rules are graded by the severity on each finding, so new rules need no grader change.
+- Dynamic checks are reported as `not-yet-run` unless the caller says they ran.
+
 ## Milestones
 
 | Milestone | Target | Scope |
