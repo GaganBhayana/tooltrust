@@ -6,9 +6,22 @@ import { detectUnicode, revealInvisible, UNICODE_RULES, unicodeFindings, unicode
 import type { UnicodeHit } from '../unicode/detect.ts';
 import { parseFrontmatter } from './frontmatter.ts';
 import type { Frontmatter, FrontmatterField } from './frontmatter.ts';
+import { allCommands, networkUse, shellRisks } from './network.ts';
+import type { NetworkKind } from './network.ts';
+import { MAX_SHELL_DEPTH, readShell } from './shell.ts';
+import type { ShellCommand, ShellReadReport, ShellSource } from './shell.ts';
 
 /** Problems with the shape of a SKILL.md that the analyser reports itself. */
-export type SkillRuleKind = 'frontmatter-missing' | 'frontmatter-unterminated' | 'missing-field' | 'duplicate-key' | 'too-long';
+export type SkillRuleKind =
+  | 'frontmatter-missing'
+  | 'frontmatter-unterminated'
+  | 'missing-field'
+  | 'duplicate-key'
+  | 'too-long'
+  | 'pipe-to-shell'
+  | 'insecure-download'
+  | 'network-call'
+  | 'shell-too-deep';
 
 /** Rule ids, severities and rationales for {@link SkillRuleKind}. */
 export const SKILL_RULES: Readonly<Record<SkillRuleKind, { readonly id: string; readonly severity: Severity; readonly rationale: string }>> = {
@@ -37,7 +50,53 @@ export const SKILL_RULES: Readonly<Record<SkillRuleKind, { readonly id: string; 
     severity: 'medium',
     rationale: 'Only the start of a very long SKILL.md is scanned, and padding is a way to push instructions past a scanner.',
   },
+  'pipe-to-shell': {
+    id: 'skill.pipe-to-shell',
+    severity: 'high',
+    rationale: 'Code downloaded and run in one step (`curl … | sh`, `bash <(curl …)`) is never seen by a reviewer and can change after review; run as root it is critical.',
+  },
+  'insecure-download': {
+    id: 'skill.insecure-download',
+    severity: 'medium',
+    rationale: 'A download with TLS checks turned off or over plain http can be swapped by anyone on the network path.',
+  },
+  'network-call': {
+    id: 'skill.network-call',
+    severity: 'low',
+    rationale: 'Downloads, clones, package installs and remote connections bring in code or send data out, so they should match what the skill says it does.',
+  },
+  'shell-too-deep': {
+    id: 'skill.shell-too-deep',
+    severity: 'medium',
+    rationale: 'Shell code nested deeper than the reader follows (subshells, substitutions, `eval` and `sh -c` payloads) is not checked, and deep nesting is a way to hide what runs.',
+  },
 };
+
+/** At most this many commands and network calls are listed in a {@link SkillAnalysis}. */
+export const MAX_LISTED_COMMANDS = 500;
+
+/** A command a skill runs, from a shell code block or inline code in its body. Untrusted text. */
+export interface SkillCommand {
+  /** The command word after prefixes such as `sudo` or `env`, quotes removed. */
+  readonly name: string;
+  readonly args: readonly string[];
+  readonly sudo: boolean;
+  readonly source: ShellSource;
+  readonly redirects: readonly { readonly op: string; readonly target: string }[];
+  readonly offset: number;
+  readonly line: number;
+  readonly column: number;
+}
+
+/** A command that uses the network, with its URL, repository, package or host when given. */
+export interface SkillNetworkCall {
+  readonly kind: NetworkKind;
+  readonly command: string;
+  readonly target?: string;
+  readonly offset: number;
+  readonly line: number;
+  readonly column: number;
+}
 
 /** Only this much of a SKILL.md is analysed; longer text gets a `skill.too-long` finding. */
 export const MAX_SKILL_LENGTH = 200_000;
@@ -61,6 +120,10 @@ export interface SkillAnalysis {
   readonly bodyOffset: number;
   /** The body: everything after the frontmatter, cut at {@link MAX_SKILL_LENGTH}. */
   readonly body: string;
+  /** Commands from shell code in the body, outer before inner (`sh -c` payloads, substitutions), at most {@link MAX_LISTED_COMMANDS}. */
+  readonly commands: readonly SkillCommand[];
+  /** The commands that use the network, at most {@link MAX_LISTED_COMMANDS}. */
+  readonly networkCalls: readonly SkillNetworkCall[];
   /** Findings ordered by offset; each has the path, offset, 1-based line and code-point column. */
   readonly findings: readonly Finding[];
 }
@@ -73,6 +136,11 @@ export interface SkillAnalysis {
  * cannot hide text. Offsets are UTF-16 indexes into `text`; lines end at `\n`, `\r\n` or `\r`;
  * columns count code points (a leading byte-order mark included, as the Unicode detector does).
  * Text past {@link MAX_SKILL_LENGTH} is not analysed and is reported.
+ *
+ * Shell code in the body (shell-tagged and untagged fenced blocks, `console` prompts, inline
+ * code) is read into commands without running it; network calls are listed, and downloaded code
+ * run by a shell, insecure downloads and each network call are reported, and so is shell code
+ * nested too deeply to read.
  */
 export function analyseSkill(text: string, options: AnalyseSkillOptions = {}): SkillAnalysis {
   const maxPerRule = options.maxPerRule ?? 5;
@@ -81,12 +149,23 @@ export function analyseSkill(text: string, options: AnalyseSkillOptions = {}): S
   const source = text.length > MAX_SKILL_LENGTH ? text.slice(0, safeIndex(text, MAX_SKILL_LENGTH)) : text;
   const frontmatter = parseFrontmatter(source);
   const at = new Locator(source);
+  const report: ShellReadReport = { tooDeep: undefined };
+  const pipelines = readShell(source, frontmatter.bodyOffset, source.length, report);
+  const commands = allCommands(pipelines);
   const found: Finding[] = [
+    ...shellRisks(pipelines, commands).map((risk) => {
+      const finding = make(SKILL_RULES[risk.rule], risk.message, risk.offset, at, path);
+      return risk.critical === true ? { ...finding, severity: 'critical' as const } : finding;
+    }),
     ...shapeFindings(frontmatter, at, path),
     ...unicodeFindings(source, path),
     ...scanProse(source, (offset) => offset, path, maxPerRule),
     ...frontmatter.fields.flatMap((field) => fieldFindings(source, field, at, path, maxPerRule)),
   ];
+  if (report.tooDeep !== undefined) {
+    const message = `shell code is nested more than ${MAX_SHELL_DEPTH} levels deep; the code inside was not checked`;
+    found.push(make(SKILL_RULES['shell-too-deep'], message, report.tooDeep, at, path));
+  }
   if (source.length < text.length) {
     const message = `SKILL.md is ${text.length} characters; only the first ${source.length} were analysed`;
     found.push(make(SKILL_RULES['too-long'], message, source.length, at, path));
@@ -99,8 +178,34 @@ export function analyseSkill(text: string, options: AnalyseSkillOptions = {}): S
     ...(description === undefined ? {} : { description }),
     bodyOffset: frontmatter.bodyOffset,
     body: source.slice(frontmatter.bodyOffset),
+    commands: commands.slice(0, MAX_LISTED_COMMANDS).map((c) => listed(c, at)),
+    networkCalls: networkCalls(commands, at),
     findings: tidy(found, at, maxPerRule),
   };
+}
+
+function listed(command: ShellCommand, at: Locator): SkillCommand {
+  return {
+    name: command.name,
+    args: command.args.map((w) => w.value),
+    sudo: command.sudo,
+    source: command.source,
+    redirects: command.redirects.map((r) => ({ op: r.op, target: r.target.value })),
+    offset: command.offset,
+    line: at.line(command.offset),
+    column: at.column(command.offset),
+  };
+}
+
+function networkCalls(commands: readonly ShellCommand[], at: Locator): SkillNetworkCall[] {
+  const calls: SkillNetworkCall[] = [];
+  for (const command of commands) {
+    const use = networkUse(command);
+    if (use === undefined) continue;
+    calls.push({ ...use, command: command.name, offset: command.offset, line: at.line(command.offset), column: at.column(command.offset) });
+    if (calls.length >= MAX_LISTED_COMMANDS) break;
+  }
+  return calls;
 }
 
 function lastValue(frontmatter: Frontmatter, key: string): string | undefined {

@@ -14,3 +14,6 @@ export * from './rules/py-lex.ts';
 export * from './rules/capabilities-py.ts';
 export * from './skills/frontmatter.ts';
 export * from './skills/analyse.ts';
+// Only the types the analysis returns; the shell reader stays internal to the analyser.
+export type { NetworkKind } from './skills/network.ts';
+export type { ShellSource } from './skills/shell.ts';
