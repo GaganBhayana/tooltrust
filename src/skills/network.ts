@@ -120,7 +120,8 @@ export function allCommands(pipelines: readonly ShellPipeline[]): ShellCommand[]
   return out;
 }
 
-function walk(command: ShellCommand, visit: (command: ShellCommand) => void): void {
+/** Visits a command and every command it runs or substitutes, outer before inner, subshells and bare redirections included. */
+export function walk(command: ShellCommand, visit: (command: ShellCommand) => void): void {
   visit(command);
   for (const word of [...command.args, ...command.redirects.map((r) => r.target)]) for (const p of word.inner) for (const c of p) walk(c, visit);
   for (const p of command.inner) for (const c of p) walk(c, visit);

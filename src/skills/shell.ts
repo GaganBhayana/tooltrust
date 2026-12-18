@@ -60,6 +60,8 @@ export const MAX_SHELL_DEPTH = 12;
 const MAX_DEPTH = MAX_SHELL_DEPTH;
 /** A bare word that is a copied prompt (`$ curl …`), not a command: no command is named `$` or `%`. */
 const PROMPTS = new Set(['$', '%']);
+/** Prefixes that are programs, so they may be written as a path (`/usr/bin/env`); `exec`, `command` and `builtin` are shell builtins. */
+const PATH_PREFIXES = new Set(['sudo', 'doas', 'env', 'nohup', 'nice', 'stdbuf', 'timeout']);
 
 /** What a read left out. `tooDeep` is the offset of the first place nesting passed {@link MAX_SHELL_DEPTH}. */
 export interface ShellReadReport {
@@ -139,6 +141,26 @@ export function codeWords(command: ShellCommand): ShellWord[] {
   }
   if (readsCodeFromStdin(command)) for (const r of command.redirects) if (r.op === '<' || r.op === '<<<') words.push(r.target);
   return words;
+}
+
+/**
+ * The script file a shell or interpreter is given (`bash -e setup.sh`, `python3 -u tool.py`,
+ * `node --require x run.js`), or the file `source` or `.` reads. Undefined when the command runs
+ * inline code (`-c`, `-e`, `-m`), reads its standard input, or is not a shell or interpreter.
+ */
+export function scriptOperand(command: ShellCommand): ShellWord | undefined {
+  const base = commandBase(command.name);
+  if (base === 'source' || base === '.') return command.args[0];
+  const spec = interpreterOf(command.name);
+  if (spec === undefined) return undefined;
+  for (let i = 0; i < command.args.length; i++) {
+    const word = command.args[i] as ShellWord;
+    if (word.value === '--') return command.args[i + 1];
+    if (!isOption(word.value, spec)) return word;
+    if (spec.inline.test(word.value) || spec.stdin?.test(word.value) === true) return undefined;
+    if (spec.valued.has(word.value)) i++;
+  }
+  return undefined;
 }
 
 function isOption(arg: string, spec: Interpreter): boolean {
@@ -563,7 +585,9 @@ class Parser {
     let sudo = this.root;
     const env: ShellWord[] = [];
     while (i < words.length) {
-      const word = words[i]?.value ?? '';
+      const written = words[i]?.value ?? '';
+      // `/usr/bin/sudo` and `/usr/bin/env` are the same prefixes as `sudo` and `env`.
+      const word = written.startsWith('/') && PATH_PREFIXES.has(commandBase(written)) ? commandBase(written) : written;
       if (ASSIGNMENT.test(word)) env.push(words[i] as ShellWord);
       if (ASSIGNMENT.test(word) || KEYWORDS.has(word) || word === 'nohup' || word === 'builtin' || (i === 0 && PROMPTS.has(word))) i++;
       else if (word === 'sudo' || word === 'doas') {
