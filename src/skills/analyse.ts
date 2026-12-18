@@ -1,4 +1,5 @@
 import type { Finding, Severity } from '../model.ts';
+import { compareSeverity } from '../model.ts';
 import { cleanLabel } from '../rules/capability-report.ts';
 import { MAX_DESCRIPTION_LENGTH, scanDescription } from '../rules/description.ts';
 import { detectUnicode, revealInvisible, UNICODE_RULES, unicodeFindings, unicodeSeverity } from '../unicode/detect.ts';
@@ -172,25 +173,59 @@ function escapedMessage(key: string, hit: UnicodeHit): string {
   }
 }
 
-/** Consecutive pieces share this many characters (longer than any rule's match), so a match cut by a boundary is still found whole. */
+/**
+ * Consecutive pieces share this many characters. Once whitespace runs are squeezed (see
+ * {@link squeezeSpace}) every rule's match is far shorter, so a match cut by a boundary is still
+ * found whole. The one exception is an exfiltration URL whose `{…}` placeholders run past this,
+ * which can only straddle a cut on a single line longer than a piece.
+ */
 const PIECE_OVERLAP = 2_000;
 
 /**
  * Runs the instruction-pattern rules over `text` in overlapping pieces of at most
  * {@link MAX_DESCRIPTION_LENGTH}, cut after a line break where there is one, so a long file is
- * scanned in full. `offsetOf` maps an index in `text` to an offset in the SKILL.md. A match in
- * an overlap is found twice at the same offset; {@link tidy} keeps one.
+ * scanned in full. Whitespace runs are squeezed first, so blank lines between the words of a
+ * phrase cannot stretch it past the overlap. `offsetOf` maps an index in `text` to an offset in
+ * the SKILL.md. A match in an overlap is found twice at the same offset; {@link tidy} keeps one.
  */
 function scanProse(text: string, offsetOf: (index: number) => number, path: string, maxPerRule: number): Finding[] {
+  const squeezed = squeezeSpace(text);
+  const prose = squeezed.text;
   const findings: Finding[] = [];
-  for (let start = 0; start < text.length; ) {
-    const end = pieceEnd(text, start);
-    for (const finding of scanDescription(text.slice(start, end), { path, maxPerRule })) {
-      findings.push({ ...finding, evidence: { ...finding.evidence, offset: offsetOf(start + (finding.evidence.offset ?? 0)) } });
+  for (let start = 0; start < prose.length; ) {
+    const end = pieceEnd(prose, start);
+    for (const finding of scanDescription(prose.slice(start, end), { path, maxPerRule })) {
+      const index = squeezed.offsets[start + (finding.evidence.offset ?? 0)] ?? text.length;
+      findings.push({ ...finding, evidence: { ...finding.evidence, offset: offsetOf(index) } });
     }
-    start = end >= text.length ? end : nextStart(text, start, end);
+    start = end >= prose.length ? end : nextStart(prose, start, end);
   }
   return findings;
+}
+
+/**
+ * `text` with each run of whitespace made one character (a line break if the run holds `\n` or
+ * `\r`, else its first character), and the index in `text` of each character kept. The rules
+ * join words with `\s+`, so a phrase padded with blank lines would otherwise be longer than any
+ * overlap between pieces.
+ */
+function squeezeSpace(text: string): { text: string; offsets: Uint32Array } {
+  const offsets = new Uint32Array(text.length);
+  const parts: string[] = [];
+  let length = 0;
+  let from = 0;
+  const keep = (start: number, end: number): void => {
+    for (let i = start; i < end; i++) offsets[length++] = i;
+    parts.push(text.slice(start, end));
+  };
+  for (const run of text.matchAll(/\s+/g)) {
+    keep(from, run.index);
+    offsets[length++] = run.index;
+    parts.push(/[\n\r]/.test(run[0]) ? '\n' : (run[0][0] as string));
+    from = run.index + run[0].length;
+  }
+  keep(from, text.length);
+  return { text: parts.join(''), offsets: offsets.subarray(0, length) };
 }
 
 function pieceEnd(text: string, start: number): number {
@@ -215,13 +250,17 @@ function make(rule: { readonly id: string; readonly severity: Severity }, messag
   return { ruleId: rule.id, severity: rule.severity, message, evidence: { path, excerpt: at.excerpt(offset), offset } };
 }
 
-/** Sets line and column, drops repeats of a rule at one offset, orders by offset and keeps `maxPerRule` per rule. */
+/**
+ * Sets line and column, drops repeats of a rule at one offset, keeps the `maxPerRule` most severe
+ * findings of each rule (earliest first among equals, since one rule can report at several
+ * severities) and orders the result by offset.
+ */
 function tidy(findings: readonly Finding[], at: Locator, maxPerRule: number): Finding[] {
   const seen = new Set<string>();
   const perRule = new Map<string, number>();
-  const sorted = [...findings].sort((a, b) => (a.evidence.offset ?? 0) - (b.evidence.offset ?? 0));
+  const ranked = [...findings].sort((a, b) => compareSeverity(b.severity, a.severity) || (a.evidence.offset ?? 0) - (b.evidence.offset ?? 0));
   const kept: Finding[] = [];
-  for (const finding of sorted) {
+  for (const finding of ranked) {
     const offset = finding.evidence.offset ?? 0;
     const key = `${finding.ruleId}@${offset}`;
     const count = perRule.get(finding.ruleId) ?? 0;
@@ -230,7 +269,7 @@ function tidy(findings: readonly Finding[], at: Locator, maxPerRule: number): Fi
     perRule.set(finding.ruleId, count + 1);
     kept.push({ ...finding, evidence: { ...finding.evidence, offset, line: at.line(offset), column: at.column(offset) } });
   }
-  return kept;
+  return kept.sort((a, b) => (a.evidence.offset ?? 0) - (b.evidence.offset ?? 0));
 }
 
 /**
