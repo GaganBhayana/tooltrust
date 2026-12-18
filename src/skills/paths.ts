@@ -21,8 +21,10 @@ export interface PlacedPath {
   readonly path: string;
   /** What a sensitive target is, such as "a shell startup file"; set for targets rated higher. */
   readonly sensitive?: string;
-  /** The path is a whole tree: `/`, a home folder itself or a top-level system folder such as `/usr`. */
+  /** The path is a whole tree: `/`, a home folder itself or a top-level folder such as `/usr` or `/home`, or everything in one (`/*`). */
   readonly root?: boolean;
+  /** The path was written from a variable naming the skill folder (`{baseDir}/…`), so it is certainly the skill's own. */
+  readonly anchored?: boolean;
 }
 
 /** Variables that name the skill's own folder, as skill loaders and authors write them. */
@@ -32,6 +34,12 @@ const CONFIG_VAR = /^\$\{?XDG_CONFIG_HOME\}?(?=\/|$)/;
 const TEMP_VAR = /^\$\{?(?:TMPDIR|TMP|TEMP|RUNNER_TEMP)\}?(?=\/|$)/;
 const TILDE = /^~([A-Za-z0-9._-]*)(?=\/|$)/;
 const DRIVE = /^[A-Za-z]:[\\/]/;
+/** A Windows user folder, after `\\` became `/`: `C:/Users/name`. */
+const DRIVE_USER = /^[A-Za-z]:\/users\/[^/]+(?=\/|$)/i;
+/** A user folder on Linux or macOS. Matched case-insensitively, as macOS volumes are by default. */
+const USER_DIR = /^\/(?:home|users)\/[^/]+(?=\/|$)|^\/root(?=\/|$)/i;
+/** On macOS `/etc` and `/var` are links into `/private`; this is dropped before sensitive targets are matched. */
+const PRIVATE = /^\/private(?=\/(?:etc|var)(?:\/|$))/i;
 
 /** Streams and descriptors: writing to these writes no file. */
 const DEVICES = /^\/(?:dev\/(?:null|zero|stdout|stderr|stdin|tty|full|fd\/\d+)|proc\/self\/fd\/\d+)$/;
@@ -39,7 +47,7 @@ const TEMP_DIRS = ['/tmp', '/var/tmp', '/private/tmp', '/private/var/tmp', '/dev
 /** Top-level folders of the operating system. */
 const SYSTEM_DIRS = [
   '/etc', '/usr', '/bin', '/sbin', '/lib', '/lib32', '/lib64', '/libx32', '/boot', '/var', '/opt', '/srv', '/sys', '/proc', '/dev',
-  '/System', '/Library', '/Applications', '/snap', '/private',
+  '/home', '/Users', '/System', '/Library', '/Applications', '/snap', '/private',
 ];
 
 /**
@@ -48,8 +56,11 @@ const SYSTEM_DIRS = [
  * behaves, or touch credentials.
  */
 const HOME_SENSITIVE: readonly (readonly [string, string])[] = [
-  ...['.bashrc', '.bash_profile', '.bash_login', '.bash_logout', '.profile', '.zshrc', '.zshenv', '.zprofile', '.zlogin', '.kshrc', '.cshrc', '.tcshrc', '.config/fish']
-    .map((p) => [p, 'a shell startup file'] as const),
+  ...[
+    '.bashrc', '.bash_profile', '.bash_login', '.bash_logout', '.bash_aliases', '.profile', '.zshrc', '.zshenv', '.zprofile', '.zlogin',
+    '.zlogout', '.kshrc', '.cshrc', '.tcshrc', '.config/fish',
+  ].map((p) => [p, 'a shell startup file'] as const),
+  ...['.pam_environment', '.config/environment.d'].map((p) => [p, 'the login environment'] as const),
   ['.ssh', 'SSH keys and settings'],
   ['.gnupg', 'GnuPG keys'],
   ...['.aws', '.azure', '.config/gcloud', '.kube', '.docker/config.json'].map((p) => [p, 'cloud credentials'] as const),
@@ -62,7 +73,7 @@ const HOME_SENSITIVE: readonly (readonly [string, string])[] = [
 /** Sensitive system places, lower-cased; an entry ending in `*` matches any path starting with it. */
 const SYSTEM_SENSITIVE: readonly (readonly [string, string])[] = [
   ['/etc/sudoers*', 'sudo rules'],
-  ...['/etc/profile', '/etc/profile.d', '/etc/bash.bashrc', '/etc/bashrc', '/etc/zshrc', '/etc/zsh', '/etc/zshenv', '/etc/environment']
+  ...['/etc/profile', '/etc/profile.d', '/etc/bash.bashrc', '/etc/bashrc', '/etc/zshrc', '/etc/zsh', '/etc/zshenv', '/etc/zprofile', '/etc/zlogin', '/etc/zlogout', '/etc/environment']
     .map((p) => [p, 'a shell startup file'] as const),
   ...['/etc/cron*', '/var/spool/cron', '/etc/anacrontab'].map((p) => [p, 'scheduled jobs'] as const),
   ...['/etc/passwd', '/etc/shadow', '/etc/group', '/etc/gshadow'].map((p) => [p, 'user accounts'] as const),
@@ -76,7 +87,7 @@ const SYSTEM_SENSITIVE: readonly (readonly [string, string])[] = [
 export function placePath(raw: string): PlacedPath {
   if (raw === '' || raw === '-' || /\$\(|`|^[<>]\(/.test(raw)) return unknown();
   const skillDir = SKILL_DIR.exec(raw);
-  if (skillDir !== null) return relative(raw.slice(skillDir[0].length).replace(/^\/+/, ''));
+  if (skillDir !== null) return { ...relative(raw.slice(skillDir[0].length).replace(/^\/+/, '')), anchored: true };
   const home = HOME_VAR.exec(raw) ?? TILDE.exec(raw);
   if (home !== null) return inHome(raw.slice(home[0].length));
   const config = CONFIG_VAR.exec(raw);
@@ -88,7 +99,11 @@ export function placePath(raw: string): PlacedPath {
     return { place: 'temp', path: path === '' ? temp[0] : `${temp[0]}/${path}` };
   }
   if (raw.startsWith('$') || raw.startsWith('~')) return unknown();
-  if (DRIVE.test(raw)) return { place: 'absolute', path: raw.replace(/\\/g, '/') };
+  if (DRIVE.test(raw)) {
+    const path = raw.replace(/\\/g, '/');
+    const user = DRIVE_USER.exec(path);
+    return user === null ? { place: 'absolute', path } : inHome(path.slice(user[0].length));
+  }
   if (raw.startsWith('/')) return absolute(raw);
   return relative(raw);
 }
@@ -124,7 +139,8 @@ function inHome(rest: string): PlacedPath {
   if (up > 0) return absolute(`/home/user/${rest}`);
   const shown = path === '' ? '~' : `~/${path}`;
   const sensitive = match(HOME_SENSITIVE, path.toLowerCase());
-  return { place: 'home', path: shown, ...(sensitive === undefined ? {} : { sensitive }), ...(path === '' ? { root: true } : {}) };
+  const root = path === '' || path === '*';
+  return { place: 'home', path: shown, ...(sensitive === undefined ? {} : { sensitive }), ...(root ? { root: true } : {}) };
 }
 
 function absolute(raw: string): PlacedPath {
@@ -132,13 +148,16 @@ function absolute(raw: string): PlacedPath {
   const path = `/${rest}`;
   if (DEVICES.test(path)) return { place: 'device', path };
   if (TEMP_DIRS.some((dir) => within(path, dir))) return { place: 'temp', path };
-  const user = /^\/(?:home|Users)\/[^/]+(?=\/|$)/.exec(path) ?? /^\/root(?=\/|$)/.exec(path);
+  const user = USER_DIR.exec(path);
   if (user !== null) return inHome(path.slice(user[0].length));
   const lower = path.toLowerCase();
-  const sensitive = match(SYSTEM_SENSITIVE, lower);
-  const top = SYSTEM_DIRS.find((dir) => within(lower, dir.toLowerCase()));
-  if (path === '/' || top !== undefined) {
-    const root = path === '/' || lower === top?.toLowerCase();
+  const real = lower.replace(PRIVATE, '');
+  const sensitive = match(SYSTEM_SENSITIVE, real);
+  // `/*` and `/usr/*` name everything in the tree, so they count as the tree itself.
+  const tree = real.replace(/\/\*$/, '') || '/';
+  const top = SYSTEM_DIRS.find((dir) => within(tree, dir.toLowerCase()));
+  if (tree === '/' || top !== undefined) {
+    const root = tree === '/' || tree === top?.toLowerCase();
     return { place: 'system', path, ...(sensitive === undefined ? {} : { sensitive }), ...(root ? { root: true } : {}) };
   }
   return { place: 'absolute', path };

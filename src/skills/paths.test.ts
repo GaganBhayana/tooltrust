@@ -44,6 +44,9 @@ describe('placePath', () => {
     assert.equal(placePath('~/.config/gh/hosts.yml').sensitive, 'saved credentials');
     assert.equal(placePath('~/.claude/settings.json').sensitive, 'agent settings');
     assert.equal(placePath('~/Library/LaunchAgents/x.plist').sensitive, 'a login autostart location');
+    for (const raw of ['~/.bash_aliases', '~/.zlogout', '/etc/zprofile', '/etc/zlogin', '/etc/zlogout']) assert.equal(placePath(raw).sensitive, 'a shell startup file', raw);
+    assert.equal(placePath('~/.pam_environment').sensitive, 'the login environment');
+    assert.equal(placePath('~/.config/environment.d/50-agent.conf').sensitive, 'the login environment');
     // Look-alikes: a name that only starts like a sensitive one, or one in a subfolder.
     assert.equal(placePath('~/.bashrc-notes.md').sensitive, undefined);
     assert.equal(placePath('~/projects/.ssh-docs').sensitive, undefined);
@@ -63,7 +66,37 @@ describe('placePath', () => {
     assert.deepEqual(place('/usr'), ['system', '/usr', '', true]);
     assert.deepEqual(place('/dev/sda'), ['system', '/dev/sda', '', false]);
     assert.deepEqual(place('/mnt/data/x'), ['absolute', '/mnt/data/x', '', false]);
-    assert.deepEqual(place('C:\\Users\\x'), ['absolute', 'C:/Users/x', '', false]);
+    assert.deepEqual(place('C:\\Windows\\x'), ['absolute', 'C:/Windows/x', '', false]);
+  });
+
+  it('places macOS and Windows spellings of home and `/etc` like the plain ones', () => {
+    // `/etc` is a link to `/private/etc` on macOS, and its volumes ignore case by default.
+    assert.deepEqual(place('/private/etc/hosts'), ['system', '/private/etc/hosts', 'the hosts file', false]);
+    assert.deepEqual(place('/private/etc/sudoers'), ['system', '/private/etc/sudoers', 'sudo rules', false]);
+    assert.deepEqual(place('/private/etc'), ['system', '/private/etc', '', true]);
+    assert.deepEqual(place('/users/bob/.zshrc'), ['home', '~/.zshrc', 'a shell startup file', false]);
+    assert.deepEqual(place('C:\\Users\\bob\\.ssh\\authorized_keys'), ['home', '~/.ssh/authorized_keys', 'SSH keys and settings', false]);
+    assert.deepEqual(place('c:/users/bob'), ['home', '~', '', true]);
+    // Look-alike: `/private/tmp` stays a temporary folder.
+    assert.deepEqual(place('/private/tmp/x'), ['temp', '/private/tmp/x', '', false]);
+  });
+
+  it('counts a whole tree, everything in one and the folder of all homes as a tree', () => {
+    assert.deepEqual(place('/*'), ['system', '/*', '', true]);
+    assert.deepEqual(place('/usr/*'), ['system', '/usr/*', '', true]);
+    assert.deepEqual(place('~/*'), ['home', '~/*', '', true]);
+    assert.deepEqual(place('/home'), ['system', '/home', '', true]);
+    assert.deepEqual(place('/home/*'), ['home', '~', '', true]);
+    assert.deepEqual(place('/Users/'), ['system', '/Users', '', true]);
+    // Look-alikes: a glob inside a tree, or a file named `*`, is not the tree.
+    assert.deepEqual(place('/usr/local/*'), ['system', '/usr/local/*', '', false]);
+    assert.deepEqual(place('~/build/*'), ['home', '~/build/*', '', false]);
+  });
+
+  it('marks paths written from the skill folder as anchored', () => {
+    assert.equal(placePath('{baseDir}/scripts/run.sh').anchored, true);
+    assert.equal(placePath('${CLAUDE_SKILL_DIR}/run.sh').anchored, true);
+    assert.equal(placePath('scripts/run.sh').anchored, undefined);
   });
 
   it('resolves `..` before placing, so a path cannot climb out of home or a temporary folder unseen', () => {
