@@ -61,7 +61,7 @@ Status values: `todo`, `review (PR #n)`, `done (PR #n)`, `blocked: <reason>`. Si
 - Acceptance: tests with benign and risky skill fixtures.
 
 ### TT-007 OWASP MCP Top 10 mapping
-- Status: review
+- Status: review (PR #10)
 - Size: S
 - Depends on: TT-003, TT-004
 - Goal: `src/rules/owasp.ts` maps rule ids to OWASP MCP Top 10 categories with links; unknown rules map to none.
