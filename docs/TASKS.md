@@ -61,7 +61,7 @@ Status values: `todo`, `review (PR #n)`, `done (PR #n)`, `blocked: <reason>`. Si
 - Acceptance: tests with benign and risky skill fixtures.
 
 ### TT-006b SKILL.md commands, network calls and downloaded code run by a shell
-- Status: review
+- Status: review (PR #11)
 - Size: M
 - Depends on: TT-006
 - Goal: `src/skills/shell.ts` reads shell code from fenced blocks (`bash`, `sh`, `console` prompts …, untagged blocks) and inline code in the body, and splits it into commands without running anything: quotes and ANSI-C strings, line continuations, comments, `;`/`&&`/`||`/`|`, `$(…)`, backticks and `<(…)`, heredocs (a heredoc fed to a shell is read as commands), `sudo`/`env`/`nohup`-style prefixes and `sh -c '…'`/`eval` payloads. `analyseSkill` lists the commands and the network calls among them (`curl`, `wget`, `git clone`, package installs …) and reports downloaded code piped into a shell (`curl … | sh`, `bash <(curl …)`, `sh -c "$(curl …)"`), downloads without TLS checks or over plain `http`, and each network call. Scripts and writes moved to TT-006c.
