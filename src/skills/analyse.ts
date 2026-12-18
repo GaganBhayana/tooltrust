@@ -84,7 +84,8 @@ export const SKILL_RULES: Readonly<Record<SkillRuleKind, { readonly id: string; 
   'script-missing': {
     id: 'skill.script-missing',
     severity: 'medium',
-    rationale: 'A script the skill runs but does not ship (or keeps outside its folder) is never part of what was reviewed, so it can be anything on the machine or be put there later.',
+    rationale:
+      'A script the skill runs but does not ship (or keeps outside its folder) is never part of what was reviewed, so it can be anything on the machine or be put there later. A plain relative path is low, since it may be a file of the project the skill works in.',
   },
 };
 

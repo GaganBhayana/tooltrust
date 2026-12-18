@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { analyseSkill, MAX_LISTED_COMMANDS, MAX_SKILL_LENGTH, SKILL_RULES } from './analyse.ts';
 import type { Finding } from '../model.ts';
 import { SEVERITIES } from '../model.ts';
-import { BENIGN_SKILL, FILES_LOOKALIKE_SKILL, FILES_RISKY_SKILL, RISKY_SKILL, SHELL_LOOKALIKE_SKILL, SHELL_RISKY_SKILL, toTags } from '../../test/fixtures/skills.ts';
+import { BENIGN_SKILL, FILES_LOOKALIKE_SKILL, FILES_RISKY_SKILL, PROJECT_SKILL, RISKY_SKILL, SHELL_LOOKALIKE_SKILL, SHELL_RISKY_SKILL, toTags } from '../../test/fixtures/skills.ts';
 
 const where = (findings: readonly Finding[]) => findings.map((f) => [f.ruleId, f.evidence.line, f.evidence.column]);
 const ids = (text: string) => analyseSkill(text).findings.map((f) => f.ruleId);
@@ -429,7 +429,7 @@ describe('analyseSkill: scripts and writes outside the skill folder', () => {
     ]);
     const missing = result.findings.filter((f) => f.ruleId === 'skill.script-missing');
     assert.deepEqual(missing.map((f) => [f.evidence.line, f.message]), [
-      [14, "`./scripts/post-install.sh` is run but is not among the skill's files"],
+      [14, "`./scripts/post-install.sh` is run but is not among the skill's files; it may belong to the project the skill works in"],
       [18, '`source` runs ~/.toolrc, from outside the skill folder'],
     ]);
   });
@@ -439,6 +439,21 @@ describe('analyseSkill: scripts and writes outside the skill folder', () => {
     assert.deepEqual(fileFindings(result.findings), []);
     assert.deepEqual(result.writes, []);
     assert.deepEqual(result.scripts.map((s) => [s.path, s.ships ?? null]), [['./scripts/build.sh', true]]);
+  });
+
+  it('rates project scripts a skill runs but does not ship low, not medium', () => {
+    const result = analyseSkill(PROJECT_SKILL, { files: ['SKILL.md', 'scripts/check.sh'] });
+    assert.deepEqual(fileFindings(result.findings), [
+      ['skill.script-missing', 'low', 8, 8],
+      ['skill.script-missing', 'low', 9, 1],
+      ['skill.script-missing', 'low', 10, 6],
+    ]);
+    assert.deepEqual(result.scripts.map((s) => [s.path, s.ships]), [
+      ['manage.py', false],
+      ['./gradlew', false],
+      ['server.js', false],
+      ['scripts/check.sh', true],
+    ]);
   });
 
   it('keeps lines and columns with a byte-order mark and CRLF', () => {

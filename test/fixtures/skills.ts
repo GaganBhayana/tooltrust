@@ -143,6 +143,23 @@ export const FILES_RISKY_SKILL = [
   '',
 ].join('\n');
 
+/** A skill that runs the project it works in: its relative scripts are the project's, not missing skill files. Line numbers are relied on by the tests. */
+export const PROJECT_SKILL = [
+  '---', // 1
+  'name: django-helper', // 2
+  'description: Runs Django and Gradle tasks in the current project.', // 3
+  '---', // 4
+  '# Django helper', // 5
+  '', // 6
+  '```bash', // 7
+  'python manage.py migrate', // 8
+  './gradlew build', // 9
+  'node server.js', // 10
+  'bash scripts/check.sh', // 11
+  '```', // 12
+  '',
+].join('\n');
+
 /** Shell code that touches files but stays in the skill folder or writes nowhere. Its scripts ship. */
 export const FILES_LOOKALIKE_SKILL = [
   '---', // 1

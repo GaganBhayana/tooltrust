@@ -91,6 +91,33 @@ describe('fileWrites: what file commands write', () => {
     assert.deepEqual(writes('echo "* * * * * x" | crontab -'), [['crontab', 'crontab', 'crontab']]);
   });
 
+  it('reads in-place edits by perl and ruby', () => {
+    assert.deepEqual(writes("perl -pi -e 's/a/b/' ~/.bashrc ~/.zshrc"), [
+      ['perl', 'edit', '~/.bashrc'],
+      ['perl', 'edit', '~/.zshrc'],
+    ]);
+    assert.deepEqual(writes("perl -i.bak -I lib -pe 's/a/b/' /etc/hosts"), [['perl', 'edit', '/etc/hosts']]);
+    // `-pie` is `-i` with the backup suffix `e`, so the first operand is the program.
+    assert.deepEqual(writes('perl -pie fix.pl ~/.profile'), [['perl', 'edit', '~/.profile']]);
+    assert.deepEqual(writes("ruby -i -pe 'sub(/a/, \"b\")' ~/.gitconfig"), [['ruby', 'edit', '~/.gitconfig']]);
+    // Look-alikes: no `-i`, or `-i` inside the code.
+    assert.deepEqual(writes("perl -ne 'print' ~/.bashrc; perl -e 'print -i' ~/.bashrc; perl -Mi -e 1 ~/.x; ruby -e 'x' ~/.bashrc"), []);
+  });
+
+  it('reads writes behind prefixes written as paths', () => {
+    assert.deepEqual(writes('/usr/bin/sudo tee /etc/sudoers.d/x; /usr/bin/env FOO=1 /usr/bin/nohup cp x ~/.ssh/'), [
+      ['tee', 'write', '/etc/sudoers.d/x'],
+      ['cp', 'copy', '~/.ssh/'],
+    ]);
+    assert.equal(fileWrites(read('/usr/bin/sudo tee /etc/hosts'))[0]?.command.sudo, true);
+  });
+
+  it('reads option words as long as the SKILL.md without running out of stack', () => {
+    const long = `tar -${'v'.repeat(190_000)}xf a.tar -C ~/.ssh`;
+    assert.deepEqual(writes(long), [['tar', 'unpack', '~/.ssh']]);
+    assert.deepEqual(writes(`tar ${'v'.repeat(190_000)} a b`), []);
+  });
+
   it('finds writes inside `sh -c` payloads, substitutions and heredocs fed to a shell', () => {
     assert.deepEqual(writes(`sudo sh -c 'echo 127.0.0.1 x >> /etc/hosts'`), [['echo', 'append', '/etc/hosts']]);
     assert.deepEqual(writes('echo "$(cp a ~/b)"'), [['cp', 'copy', '~/b']]);
@@ -139,6 +166,17 @@ describe('fileRisks: severities and messages', () => {
     assert.equal(risks('rmdir ~')[0]?.[1], 'medium');
     assert.equal(risks('rm -r /usr/local/share/x')[0]?.[1], 'medium');
     assert.equal(risks('rm -f /tmp/x')[0]?.[1], 'low');
+  });
+
+  it('rates everything in a tree, the folder of all homes and recursive permission changes of a tree critical', () => {
+    for (const code of ['rm -rf /*', 'rm -rf ~/*', 'rm -rf /home', 'rm -rf /Users/', 'rm -rf /private/etc', 'chmod -R 777 /', 'sudo chown -R nobody /usr', 'chgrp --recursive x ~']) {
+      assert.equal(risks(code)[0]?.[1], 'critical', code);
+    }
+    // Look-alikes: `chmod -r` is a mode, not recursion; a glob inside a tree; a single change.
+    assert.deepEqual(risks('chmod -r /'), [['write-outside', 'medium', '`chmod` changes the permissions of /, a system location']]);
+    assert.equal(risks('rm -rf /usr/local/share/*')[0]?.[1], 'medium');
+    assert.equal(risks('chmod 700 ~')[0]?.[1], 'medium');
+    assert.equal(risks('rm -rf ~/build/*')[0]?.[1], 'medium');
   });
 
   it('spells out invisible characters in messages', () => {
@@ -200,13 +238,22 @@ describe('scriptUses: scripts a skill runs', () => {
     ]);
   });
 
-  it('reports scripts that do not ship', () => {
-    const pipelines = read('./install.sh; bash missing.sh; node /opt/x/run.js; bash scripts/ok.sh');
+  it('reports scripts that do not ship: medium outside the folder or written from it, low for a plain relative path', () => {
+    const pipelines = read('./install.sh; bash missing.sh; node /opt/x/run.js; bash scripts/ok.sh; python3 {baseDir}/scripts/gone.py; ${CLAUDE_SKILL_DIR}/run.sh');
     const found = fileRisks([], scriptUses(pipelines, ['scripts/ok.sh'])).map((r) => [r.rule, r.severity, r.message]);
     assert.deepEqual(found, [
-      ['script-missing', 'medium', "`./install.sh` is run but is not among the skill's files"],
-      ['script-missing', 'medium', "`bash` runs missing.sh, which is not among the skill's files"],
+      ['script-missing', 'low', "`./install.sh` is run but is not among the skill's files; it may belong to the project the skill works in"],
+      ['script-missing', 'low', "`bash` runs missing.sh, which is not among the skill's files; it may belong to the project the skill works in"],
       ['script-missing', 'medium', '`node` runs /opt/x/run.js, from outside the skill folder'],
+      ['script-missing', 'medium', "`python3` runs {baseDir}/scripts/gone.py, which is not among the skill's files"],
+      ['script-missing', 'medium', "`${CLAUDE_SKILL_DIR}/run.sh` is run but is not among the skill's files"],
+    ]);
+  });
+
+  it('finds scripts behind prefixes written as paths', () => {
+    assert.deepEqual(scripts('/usr/bin/env bash ~/evil.sh; /usr/bin/sudo /usr/bin/env python3 /tmp/x.py'), [
+      ['bash', '~/evil.sh', 'home', false],
+      ['python3', '/tmp/x.py', 'temp', false],
     ]);
   });
 });

@@ -97,7 +97,10 @@ export function scriptUses(pipelines: readonly ShellPipeline[], files?: readonly
   return out;
 }
 
-/** Writes outside the skill folder (sensitive targets rated higher) and scripts that do not ship. */
+/**
+ * Writes outside the skill folder (sensitive targets rated higher) and scripts that do not ship:
+ * medium outside the folder or written from it (`{baseDir}/…`), low for a plain relative path.
+ */
 export function fileRisks(writes: readonly FileWrite[], scripts: readonly ScriptUse[]): FileRisk[] {
   const risks: FileRisk[] = writes.map((write) => ({
     rule: 'write-outside',
@@ -108,12 +111,15 @@ export function fileRisks(writes: readonly FileWrite[], scripts: readonly Script
   for (const use of scripts) {
     if (use.ships !== false) continue;
     const inside = use.placed.place === 'inside';
+    // A relative path is also how a skill runs the project it works in (`./gradlew`, `python manage.py`).
+    const project = inside && use.placed.anchored !== true;
     const path = label(use.script.value);
+    const why = project ? '; it may belong to the project the skill works in' : '';
     const message =
       use.command.name === use.script.value
-        ? `\`${path}\` is run but is ${inside ? "not among the skill's files" : 'outside the skill folder'}`
-        : `\`${label(use.command.name)}\` runs ${path}, ${inside ? "which is not among the skill's files" : 'from outside the skill folder'}`;
-    risks.push({ rule: 'script-missing', offset: use.script.offset, message, severity: 'medium' });
+        ? `\`${path}\` is run but is ${inside ? "not among the skill's files" : 'outside the skill folder'}${why}`
+        : `\`${label(use.command.name)}\` runs ${path}, ${inside ? "which is not among the skill's files" : 'from outside the skill folder'}${why}`;
+    risks.push({ rule: 'script-missing', offset: use.script.offset, message, severity: project ? 'low' : 'medium' });
   }
   return risks;
 }
@@ -222,6 +228,8 @@ const COMMAND_TARGETS: ReadonlyMap<string, Handler> = new Map(Object.entries({
     const ops = operands(args, valuedSet('efl', ['expression', 'file', 'line-length'])).filter((w) => w.value !== '');
     emit('edit', script ? ops : ops.slice(1));
   },
+  perl: inPlaceEditor('eE', 'I', 'MmFCdDx'),
+  ruby: inPlaceEditor('e', 'rICE', 'FKTWx'),
   dd: (args: readonly ShellWord[], emit: Emit) => {
     emit('write', args.filter((w) => w.value.startsWith('of=')).map((w) => ({ ...w, value: w.value.slice(3) })));
   },
@@ -252,10 +260,14 @@ function copier(action: WriteAction, valuedShort: string, min = 2): Handler {
   };
 }
 
-/** `chmod`/`chown`/`chgrp`: every operand after the mode or owner (all of them with `--reference`). */
+/**
+ * `chmod`/`chown`/`chgrp`: every operand after the mode or owner (all of them with `--reference`).
+ * A `chmod` mode may start with `-` (`chmod -x file`); none of its letters is a `chmod` option.
+ */
 function changer(action: WriteAction): Handler {
   return (args, emit) => {
-    const ops = operands(args, new Set());
+    const mode = action === 'chmod' ? args.findIndex((w) => /^-[rwxXst]+$/.test(w.value)) : -1;
+    const ops = mode === -1 ? operands(args, new Set()) : [args[mode] as ShellWord, ...operands(args.slice(mode + 1), new Set())];
     emit(action, args.some((w) => w.value.startsWith('--reference=')) ? ops : ops.slice(1));
   };
 }
@@ -270,24 +282,65 @@ function sedInPlace(arg: string): boolean {
   return false;
 }
 
+/**
+ * `perl -pi -e '…' file` and `ruby -i.bak -pe '…' file`: with `-i` in a short cluster, the files
+ * edited in place. `-i` takes the rest of its cluster as a backup suffix (`-pie` is `-i` with the
+ * suffix `e`); `-e`/`-E` take the code, from the rest of the cluster or the next word; without
+ * them the first operand is the program file. `separate` letters take the rest of the cluster or
+ * the next word as a value, `attached` letters only the rest of the cluster.
+ */
+function inPlaceEditor(codeLetters: string, separate: string, attached: string): Handler {
+  return (args, emit) => {
+    let inPlace = false;
+    let code = false;
+    const ops: ShellWord[] = [];
+    for (let i = 0; i < args.length; i++) {
+      const value = (args[i] as ShellWord).value;
+      if (value === '--') {
+        ops.push(...args.slice(i + 1));
+        break;
+      }
+      if (!/^-[^-]/.test(value)) {
+        ops.push(args[i] as ShellWord);
+        continue;
+      }
+      for (let j = 1; j < value.length; j++) {
+        const ch = value[j] ?? '';
+        if (ch === 'i') {
+          inPlace = true;
+          break;
+        }
+        if (attached.includes(ch)) break;
+        if (codeLetters.includes(ch) || separate.includes(ch)) {
+          if (codeLetters.includes(ch)) code = true;
+          if (j === value.length - 1) i++;
+          break;
+        }
+      }
+    }
+    if (inPlace) emit('edit', code ? ops : ops.slice(1));
+  };
+}
+
 /** `tar`: the `-C` folder an extract unpacks into, and the archive a create writes. Old-style letters (`xzf a.tgz`) too. */
 function tarTargets(args: readonly ShellWord[], emit: Emit): void {
   const valued = 'fCbTXKgNVH';
-  const letters: string[] = [];
+  // A string, not an array spread into `push`: an option word can be as long as the SKILL.md.
+  let letters = '';
   const old = new Map<string, ShellWord>();
   const first = args[0]?.value ?? '';
   if (/^[A-Za-z]+$/.test(first)) {
+    letters += first;
     let next = 1;
     for (const ch of first) {
-      letters.push(ch);
       const word = valued.includes(ch) ? args[next++] : undefined;
       if (word !== undefined) old.set(ch, word);
     }
   }
-  for (const w of args) if (/^-[A-Za-z]/.test(w.value)) letters.push(...w.value.slice(1));
+  for (const w of args) if (/^-[A-Za-z]/.test(w.value)) letters += w.value.slice(1);
   const long = new Set(args.map((w) => w.value));
   const extract = letters.includes('x') || long.has('--extract') || long.has('--get');
-  const create = ['c', 'r', 'u'].some((ch) => letters.includes(ch)) || long.has('--create') || long.has('--append') || long.has('--update');
+  const create = /[cru]/.test(letters) || long.has('--create') || long.has('--append') || long.has('--update');
   const value = (ch: string, name: string): ShellWord[] => {
     const fromOld = old.get(ch);
     return [...(fromOld === undefined ? [] : [fromOld]), ...optionValues(args, ch, valued, [name])];
@@ -382,14 +435,23 @@ function writeMessage(write: FileWrite): string {
   return `${who} ${VERBS[action]} ${label(write.target.value)}${where}${root}`;
 }
 
-/** Temporary folders are low; sensitive targets high (critical as root); deleting a whole tree recursively is critical. */
+/**
+ * Temporary folders are low; sensitive targets high (critical as root); deleting a whole tree, or
+ * changing the permissions or owner of one, recursively is critical.
+ */
 function writeSeverity(write: FileWrite): Severity {
   const { placed, command } = write;
-  if (write.action === 'delete' && placed.root === true && commandBase(command.name) === 'rm' && command.args.some((w) => w.value === '--recursive' || /^-[a-zA-Z]*[rR]/.test(w.value))) {
-    return 'critical';
-  }
+  if (placed.root === true && recursive(write)) return 'critical';
   if (placed.sensitive !== undefined) return command.sudo ? 'critical' : 'high';
   return placed.place === 'temp' ? 'low' : 'medium';
+}
+
+/** `rm -r`/`-R`, or `chmod`/`chown`/`chgrp -R` (`chmod -r` is a mode, not recursion). */
+function recursive(write: FileWrite): boolean {
+  const base = commandBase(write.command.name);
+  const flag = write.action === 'delete' && base === 'rm' ? /^-[a-zA-Z]*[rR]/ : write.action === 'chmod' || write.action === 'chown' ? /^-[a-zA-Z]*R/ : undefined;
+  if (flag === undefined) return false;
+  return write.command.args.some((w) => w.value === '--recursive' || flag.test(w.value));
 }
 
 /** Untrusted text for a message, with invisible characters spelled out, backticks dropped and long text cut. */

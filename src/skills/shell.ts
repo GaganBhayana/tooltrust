@@ -60,6 +60,8 @@ export const MAX_SHELL_DEPTH = 12;
 const MAX_DEPTH = MAX_SHELL_DEPTH;
 /** A bare word that is a copied prompt (`$ curl …`), not a command: no command is named `$` or `%`. */
 const PROMPTS = new Set(['$', '%']);
+/** Prefixes that are programs, so they may be written as a path (`/usr/bin/env`); `exec`, `command` and `builtin` are shell builtins. */
+const PATH_PREFIXES = new Set(['sudo', 'doas', 'env', 'nohup', 'nice', 'stdbuf', 'timeout']);
 
 /** What a read left out. `tooDeep` is the offset of the first place nesting passed {@link MAX_SHELL_DEPTH}. */
 export interface ShellReadReport {
@@ -583,7 +585,9 @@ class Parser {
     let sudo = this.root;
     const env: ShellWord[] = [];
     while (i < words.length) {
-      const word = words[i]?.value ?? '';
+      const written = words[i]?.value ?? '';
+      // `/usr/bin/sudo` and `/usr/bin/env` are the same prefixes as `sudo` and `env`.
+      const word = written.startsWith('/') && PATH_PREFIXES.has(commandBase(written)) ? commandBase(written) : written;
       if (ASSIGNMENT.test(word)) env.push(words[i] as ShellWord);
       if (ASSIGNMENT.test(word) || KEYWORDS.has(word) || word === 'nohup' || word === 'builtin' || (i === 0 && PROMPTS.has(word))) i++;
       else if (word === 'sudo' || word === 'doas') {
