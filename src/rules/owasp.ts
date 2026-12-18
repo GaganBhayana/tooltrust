@@ -83,7 +83,7 @@ const RULE_TABLE: readonly (readonly [string, readonly OwaspMcpId[]])[] = [
   // A file too large to scan in full; large bundles are common, so this is a coverage note.
   ['capability.too-long', []],
 
-  // SKILL.md shape (TT-006). Listed by id so the mapping is ready when the analyser lands.
+  // SKILL.md shape (TT-006): a missing or partial header is a quality note, not a risk.
   ['skill.frontmatter-missing', []],
   ['skill.frontmatter-missing-field', []],
   // Loaders disagree on these, so a reviewer and an agent can read different instructions.
@@ -91,6 +91,8 @@ const RULE_TABLE: readonly (readonly [string, readonly OwaspMcpId[]])[] = [
   ['skill.frontmatter-duplicate-key', ['MCP03:2025']],
   ['skill.too-long', ['MCP03:2025']],
 ];
+
+const NONE: readonly OwaspMcpCategory[] = Object.freeze([]);
 
 /** A Map, not an object, so ids such as `__proto__` or `toString` are never found by accident. */
 const RULE_MAP: ReadonlyMap<string, readonly OwaspMcpCategory[]> = buildRuleMap(RULE_TABLE);
@@ -108,11 +110,11 @@ function buildRuleMap(table: typeof RULE_TABLE): Map<string, readonly OwaspMcpCa
 
 /**
  * The OWASP MCP Top 10 categories a rule id maps to, in category order. Returns an empty list
- * for a rule mapped to none and for any id that is not a known rule. Ids match exactly
- * (case and whitespace count), so untrusted ids are safe to pass.
+ * for a rule mapped to none and for any id that is not a known rule; every list returned is
+ * frozen. Ids match exactly (case and whitespace count), so untrusted ids are safe to pass.
  */
 export function owaspCategories(ruleId: string): readonly OwaspMcpCategory[] {
-  return RULE_MAP.get(ruleId) ?? [];
+  return RULE_MAP.get(ruleId) ?? NONE;
 }
 
 /** Whether a rule id has a mapping decision, including an explicit "none". */

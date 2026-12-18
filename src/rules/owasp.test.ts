@@ -55,6 +55,11 @@ describe('OWASP mapping covers every rule', () => {
     assert.deepEqual(missing, [], `add these to RULE_TABLE in src/rules/owasp.ts: ${missing.join(', ')}`);
   });
 
+  it('every mapped id is a rule that exists (no stale or misspelt rows)', () => {
+    const stale = owaspMappedRuleIds().filter((id) => !exported.has(id));
+    assert.deepEqual(stale, [], `remove or rename these rows in RULE_TABLE: ${stale.join(', ')}`);
+  });
+
   it('every rule id literal in the sources is exported and mapped', () => {
     assert.ok(literal.size >= 21, `only ${literal.size} literals found`);
     for (const id of literal) {
@@ -81,6 +86,14 @@ describe('owaspCategories', () => {
       assert.deepEqual(owaspCategories(id), [], JSON.stringify(id));
       assert.equal(hasOwaspMapping(id), false, JSON.stringify(id));
     }
+  });
+
+  it('returns the same frozen empty list for unknown ids as for rules mapped to none', () => {
+    const unknown = owaspCategories('capability.unknown');
+    assert.ok(Object.isFrozen(unknown));
+    assert.equal(owaspCategories('__proto__'), unknown);
+    assert.throws(() => (unknown as unknown as unknown[]).push(OWASP_MCP_TOP_10[0]));
+    assert.deepEqual(owaspCategories('capability.unknown'), []);
   });
 
   it('returns frozen lists in category order without repeats', () => {
