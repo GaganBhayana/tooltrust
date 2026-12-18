@@ -68,7 +68,7 @@ Status values: `todo`, `review (PR #n)`, `done (PR #n)`, `blocked: <reason>`. Si
 - Acceptance: tests with benign and risky skill fixtures, including heredocs, line continuations, `sudo`/`env` prefixes, `sh -c '…'` payloads and look-alikes that must not fire (URLs in prose, code in other languages, quoted text).
 
 ### TT-006c SKILL.md scripts and writes outside the skill folder
-- Status: review
+- Status: review (PR #12)
 - Size: M
 - Depends on: TT-006b
 - Goal: from the commands TT-006b lists, report the scripts a skill references (with whether each ships in the skill's files) and writes outside the skill folder (redirects, `tee`, `cp`/`mv`, `rm`, `curl -o` … to absolute, home, `..` or system paths, sensitive targets such as shell rc files and `~/.ssh` rated higher).
