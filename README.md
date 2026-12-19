@@ -10,6 +10,10 @@ A public trust index for MCP servers and agent skills: continuous static and san
 
 Every rule id maps to the [OWASP MCP Top 10](https://owasp.org/www-project-mcp-top-10/) categories it evidences, or explicitly to none: `owaspCategories('capability.shell')` returns MCP02:2025 and MCP05:2025 with links. The table is in `src/rules/owasp.ts`, and a test fails when a rule has no mapping.
 
+## Grades
+
+`gradeFindings(findings)` turns a version's findings into a 0–100 score, an A–F letter and a per-rule deduction breakdown, using the published rubric in [docs/PLAN.md](docs/PLAN.md#grading-rubric-v0-draft) (version `v0`). Confirmed tool-poisoning text caps the grade at D.
+
 ## Development
 
 Requires Node 22.18 or newer. No build step is needed for development: Node runs the TypeScript sources directly.
