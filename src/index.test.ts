@@ -41,6 +41,7 @@ test('exports the version diff', async () => {
   assert.equal(typeof tooltrust['diffVersions'], 'function');
   assert.equal(typeof tooltrust['diffWords'], 'function');
   assert.equal(typeof tooltrust['versionBump'], 'function');
+  assert.equal(typeof tooltrust['isCredentialName'], 'function');
   assert.equal(tooltrust['MAX_WORD_DIFF_CELLS'], 250_000);
 });
 

@@ -5,7 +5,7 @@ import { hasOwaspMapping } from '../rules/owasp.ts';
 import { POISONED } from '../../test/fixtures/descriptions.ts';
 import { makeRef, makeServer, makeTool } from '../../test/fixtures/manifests.ts';
 import { tagPayload } from '../../test/fixtures/unicode.ts';
-import { DIFF_RULES, MAX_WORD_DIFF_CELLS, diffVersions, diffWords, versionBump } from './versions.ts';
+import { DIFF_RULES, MAX_WORD_DIFF_CELLS, diffVersions, diffWords, isCredentialName, versionBump } from './versions.ts';
 import type { VersionInput } from './versions.ts';
 
 /** Inert poisoned description from the test-data fixtures. */
@@ -261,6 +261,12 @@ describe('diffVersions: capabilities and environment', () => {
     assert.deepEqual(ruleIds(diff(at('0.2.0', []), at('0.2.1', ['shell']))), ['diff.silent-capability']);
   });
 
+  it('treats any bump of a 0.0.x version as signalled, since ^0.0.3 matches only 0.0.3', () => {
+    assert.deepEqual(diff(at('0.0.3', []), at('0.0.4', ['shell'])).findings, []);
+    assert.deepEqual(diff(at('0.0', []), at('0.0.1', ['shell'])).findings, []);
+    assert.deepEqual(ruleIds(diff(at('0.0.3', []), at('0.0.3-rc.1', ['shell']))), ['diff.silent-capability']);
+  });
+
   it('lists removed capabilities without a risk', () => {
     const d = diff(at('1.0.0', ['shell', 'network']), at('1.0.1', ['network']));
     assert.deepEqual(d.capabilitiesRemoved, ['shell']);
@@ -279,6 +285,17 @@ describe('diffVersions: capabilities and environment', () => {
     assert.deepEqual(ruleIds(d), ['diff.silent-credential']);
     assert.match(d.findings[0]?.message ?? '', /AWS_SECRET_ACCESS_KEY/);
     assert.deepEqual(diff(at('1.0.0'), at('1.0.1', undefined, [])).envVarsRemoved, ['WEATHER_API_KEY']);
+  });
+
+  it('matches credential-like names by whole segment', () => {
+    for (const name of ['OPENAI_API_KEY', 'GITHUB_TOKEN', 'DB_PASS', 'GITHUB_PAT', 'SENTRY_DSN', 'DATABASE_URL', 'aws_secret_access_key', 'SSH_AUTH_SOCK', 'API-KEY']) {
+      assert.equal(isCredentialName(name), true, name);
+    }
+    for (const name of ['KEYBOARD_LAYOUT', 'AUTHOR_NAME', 'SESSION_DIR', 'MONKEY_MODE', 'PWD', 'PATH', 'BYPASS_CACHE', '']) {
+      assert.equal(isCredentialName(name), false, name);
+    }
+    const d = diff(at('1.0.0'), at('1.0.1', undefined, ['WEATHER_API_KEY', 'KEYBOARD_LAYOUT', 'DB_PASS']));
+    assert.deepEqual(d.risks.map((r) => r.evidence.excerpt), ['DB_PASS']);
   });
 
   it('treats every risk as silent when a version cannot be parsed', () => {

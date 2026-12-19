@@ -103,7 +103,13 @@ export const DIFF_RULES: Readonly<Record<RiskKind, { readonly id: string; readon
 /** Changed-middle sizes whose product is above this are shown as one replacement, not diffed word by word. */
 export const MAX_WORD_DIFF_CELLS = 250_000;
 
-const CREDENTIAL_NAME = /KEY|TOKEN|SECRET|PASSW|CREDENTIAL|AUTH|COOKIE|SESSION|PRIVATE/i;
+/** Name segments (split on anything not a letter or digit) that mark a credential-like environment variable. */
+const CREDENTIAL_SEGMENTS = new Set([
+  'KEY', 'KEYS', 'APIKEY', 'TOKEN', 'TOKENS', 'SECRET', 'SECRETS', 'PASS', 'PASSWORD', 'PASSWD', 'PASSPHRASE',
+  'CREDENTIAL', 'CREDENTIALS', 'CREDS', 'AUTH', 'AUTHORIZATION', 'COOKIE', 'COOKIES', 'PAT', 'DSN',
+]);
+/** Whole names that hold a credential although no segment says so. */
+const CREDENTIAL_NAMES = new Set(['DATABASE_URL', 'CONNECTION_STRING']);
 const VERSION = /^v?(\d{1,15})(?:\.(\d{1,15}))?(?:\.(\d{1,15}))?((?:-|[-.]?[a-z])[0-9a-z.-]*)?(?:\+[0-9a-z.-]*)?$/i;
 const MAX_SCHEMA_DEPTH = 32;
 
@@ -113,7 +119,8 @@ const MAX_SCHEMA_DEPTH = 32;
  * risks the new version adds. A risk is `silent`, and becomes a finding, when the version number
  * does not signal it: a new capability, a credential-like environment variable or new risky
  * description text (a description or Unicode rule firing more often on a tool's description)
- * needs a breaking bump (major, or minor while the major is 0); a new tool or parameter needs at
+ * needs a breaking bump (major, minor while the major is 0, or any bump while major and minor are
+ * both 0, as `^` ranges read it); a new tool or parameter needs at
  * least a minor bump. Pre-releases, equal versions, downgrades and unparseable versions signal
  * nothing. Manifest text is untrusted: it is never run, and messages show it cleaned and cut short.
  */
@@ -121,7 +128,7 @@ export function diffVersions(before: VersionInput, after: VersionInput): Version
   const from = before.manifest.ref.version;
   const to = after.manifest.ref.version;
   const bump = versionBump(from, to);
-  const breaking = bump === 'major' || (bump === 'minor' && majorOf(from) === 0);
+  const breaking = isBreaking(bump, from);
   const feature = breaking || bump === 'minor';
   const comparedTools = diffTools(before.manifest.tools, after.manifest.tools);
   const tools = comparedTools.map((c) => c.change);
@@ -132,7 +139,7 @@ export function diffVersions(before: VersionInput, after: VersionInput): Version
   const envVarsRemoved = added(after.manifest.envVars, before.manifest.envVars);
   const risks: RiskIncrease[] = [
     ...capabilitiesAdded.map((c) => risk('capability', !breaking, `Uses a new capability: ${c}`, { excerpt: c })),
-    ...envVarsAdded.filter((v) => CREDENTIAL_NAME.test(v)).map((v) => risk('credential', !breaking, `Reads a new credential-like environment variable: ${cleanLabel(v)}`, { excerpt: cleanLabel(v) })),
+    ...envVarsAdded.filter(isCredentialName).map((v) => risk('credential', !breaking, `Reads a new credential-like environment variable: ${cleanLabel(v)}`, { excerpt: cleanLabel(v) })),
     ...comparedTools.flatMap((c) => toolRisks(c, breaking, feature)),
   ];
   const findings = risks.filter((r) => r.silent).map((r) => ({
@@ -337,6 +344,14 @@ function parseVersion(version: string): { core: number[]; suffix: string } | und
   return { core: [match[1], match[2], match[3]].map((p) => Number(p ?? 0)), suffix: (match[4] ?? '').toLowerCase() };
 }
 
-function majorOf(version: string): number | undefined {
-  return parseVersion(version)?.core[0];
+/** Whether a `^` range on `from` would not take the new version: major, `0.y` minor, `0.0.z` patch. */
+function isBreaking(bump: VersionBump, from: string): boolean {
+  const [major, minor] = parseVersion(from)?.core ?? [];
+  return bump === 'major' || (bump === 'minor' && major === 0) || (bump === 'patch' && major === 0 && minor === 0);
+}
+
+/** Whether an environment variable name looks like it holds a credential, by whole name segments. */
+export function isCredentialName(name: string): boolean {
+  const upper = name.toUpperCase();
+  return CREDENTIAL_NAMES.has(upper) || upper.split(/[^A-Z0-9]+/).some((part) => CREDENTIAL_SEGMENTS.has(part));
 }
