@@ -100,6 +100,13 @@ const RULE_TABLE: readonly (readonly [string, readonly OwaspMcpId[]])[] = [
   // files and agent settings persist); a script that does not ship is code nobody reviewed.
   ['skill.write-outside', ['MCP02:2025']],
   ['skill.script-missing', ['MCP04:2025']],
+
+  // Version diff (TT-009): a risk added without a version bump that signals it is a rug pull, a
+  // supply-chain change users did not choose; the kind of risk adds its own category.
+  ['diff.silent-capability', ['MCP02:2025', 'MCP04:2025']],
+  ['diff.silent-credential', ['MCP01:2025', 'MCP04:2025']],
+  ['diff.silent-description', ['MCP03:2025', 'MCP04:2025']],
+  ['diff.silent-surface', ['MCP02:2025', 'MCP04:2025']],
 ];
 
 const NONE: readonly OwaspMcpCategory[] = Object.freeze([]);
