@@ -96,7 +96,7 @@ Status values: `todo`, `review (PR #n)`, `done (PR #n)`, `blocked: <reason>`. Si
 - Acceptance: tests for each change type.
 
 ### TT-010 Badge SVG renderer
-- Status: todo
+- Status: review (PR #15)
 - Size: S
 - Depends on: TT-008
 - Goal: `src/badge.ts` renders a shields-style SVG badge for a grade with accessible title and correct text width estimate.
