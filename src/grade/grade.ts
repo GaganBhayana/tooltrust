@@ -17,9 +17,6 @@ export const SEVERITY_DEDUCTIONS: Readonly<Record<Severity, number>> = Object.fr
   critical: 40,
 });
 
-/** A rule costs at most this many times the deduction of its most severe finding. */
-export const RULE_CAP_MULTIPLIER = 2;
-
 /** A grade letter, best first. */
 export type GradeLetter = 'A' | 'B' | 'C' | 'D' | 'F';
 
@@ -45,8 +42,9 @@ export interface RuleDeduction {
   readonly findings: number;
   /** Sum of the findings' deductions before the per-rule cap. */
   readonly uncapped: number;
-  /** Points taken off the score. */
+  /** Points taken off the score: those of the most severe finding, once. */
   readonly deduction: number;
+  /** Whether the rule had more findings than its deduction counts. */
   readonly capped: boolean;
 }
 
@@ -60,7 +58,10 @@ export interface Grade {
   readonly deductions: readonly RuleDeduction[];
   /** Total points taken off before the score floor of 0. */
   readonly totalDeduction: number;
-  /** Set when confirmed tool poisoning capped the score; lists the rule ids, sorted. */
+  /**
+   * The rule ids with a confirmed tool-poisoning finding, sorted. Set whenever there is one, also
+   * when the score was already below the cap, so poisoning is shown on an F too.
+   */
   readonly toolPoisoning?: readonly string[];
   /** `not-yet-run` is shown as such; the grade does not guess dynamic behaviour. */
   readonly dynamic: DynamicStatus;
@@ -94,16 +95,21 @@ export function isToolPoisoning(finding: Finding): boolean {
   return owaspCategories(finding.ruleId).some((c) => c.id === 'MCP03:2025');
 }
 
-/** The letter for a score, using {@link GRADE_BOUNDARIES}. */
+/**
+ * The letter for a score from 0 to 100, using {@link GRADE_BOUNDARIES}; a score must reach a
+ * boundary, so 89.9 is a B. Throws a `RangeError` for anything else, such as `NaN`.
+ */
 export function letterFor(score: number): GradeLetter {
+  if (!Number.isFinite(score) || score < 0 || score > START_SCORE) throw new RangeError(`score must be a number from 0 to ${START_SCORE}, got ${score}`);
   for (const [letter, min] of GRADE_BOUNDARIES) if (score >= min) return letter;
   return 'F';
 }
 
 /**
  * Grades one version's findings with the v0 rubric in docs/PLAN.md: start at 100, take off
- * points by severity with each rule capped at {@link RULE_CAP_MULTIPLIER} times its worst
- * finding, then cap at D when any finding is confirmed tool poisoning. Rules are graded by
+ * the points of each rule's most severe finding once (how often a rule fires depends on how the
+ * code or text is laid out, not on the risk), then cap at D when any finding is confirmed tool
+ * poisoning. Rules are graded by
  * the severity on each finding, so new rules need no change here. Findings may come from a
  * stored scan record, so their shape is checked and a bad one is returned as an error.
  */
@@ -143,7 +149,7 @@ export function gradeFindings(findings: readonly Finding[], options: GradeOption
 }
 
 function ruleDeduction(ruleId: string, severity: Severity, findings: number, uncapped: number): RuleDeduction {
-  const cap = SEVERITY_DEDUCTIONS[severity] * RULE_CAP_MULTIPLIER;
+  const cap = SEVERITY_DEDUCTIONS[severity];
   return { ruleId, severity, findings, uncapped, deduction: Math.min(uncapped, cap), capped: uncapped > cap };
 }
 

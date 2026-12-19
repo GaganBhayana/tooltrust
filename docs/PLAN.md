@@ -56,7 +56,7 @@ Start at 100; deductions by finding severity (critical −40, high −20, medium
 
 The grader (`src/grade/grade.ts`, `gradeFindings`) implements this rubric as `v0` and records the version with every grade:
 
-- Each finding costs the points for its own severity (info costs nothing). A rule's findings add up, but a rule costs at most twice its most severe finding (a low rule at most 4, a critical rule at most 80), so one noisy rule cannot sink a version alone while a second serious hit still counts. The scanners already report at most a few findings per rule.
+- Each rule costs the points of its most severe finding, once (info costs nothing); different rules add up. How often a rule fires depends on layout, not risk (the capability scanners report one finding per line, so the same code split over two lines would otherwise cost twice), so a second finding of the same rule is listed with its count but costs nothing more.
 - Until the LLM classifier confirms findings, "confirmed tool poisoning" means a high or critical finding whose rule maps to OWASP MCP03:2025 (Tool Poisoning); callers can pass their own test. It caps the score at 64, the top of D, and the rule ids are listed with the grade.
 - The score floor is 0. Rules are graded by the severity on each finding, so new rules need no grader change.
 - Dynamic checks are reported as `not-yet-run` unless the caller says they ran.
