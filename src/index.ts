@@ -20,3 +20,4 @@ export type { ShellSource } from './skills/shell.ts';
 export type { WriteAction } from './skills/files.ts';
 export type { PathPlace } from './skills/paths.ts';
 export * from './grade/grade.ts';
+export * from './badge.ts';
