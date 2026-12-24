@@ -107,7 +107,7 @@ Status values: `todo`, `review (PR #n)`, `done (PR #n)`, `blocked: <reason>`. Si
 Crawlers take an injected `fetchJson(url)` / `fetchBytes(url)` function that returns a result object, so they are tested offline with recorded fixtures and can move onto forge-core's HTTP client later without changing their logic. Everything a registry returns is untrusted data.
 
 ### TT-011 npm crawler for MCP packages
-- Status: review
+- Status: review (PR #16)
 - Size: M
 - Depends on: TT-001
 - Goal: `src/crawl/npm.ts` pages the npm search API for the keywords `mcp`, `mcp-server` and `modelcontextprotocol` (250 a page, stop at the reported total or a page cap), then reads each candidate's packument to confirm it is an MCP server (a keyword match plus a dependency on `@modelcontextprotocol/sdk`, or a `bin` entry with `mcp` in its name). Returns `PackageRef`s for versions not in a given seen-set, with the reason each one qualified.
