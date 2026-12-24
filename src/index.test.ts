@@ -36,6 +36,15 @@ test('exports the SKILL.md analyser and frontmatter parser', async () => {
   assert.equal(tooltrust['MAX_SKILL_LENGTH'], 200_000);
 });
 
+test('exports the version diff', async () => {
+  const tooltrust: Record<string, unknown> = await import('./index.ts');
+  assert.equal(typeof tooltrust['diffVersions'], 'function');
+  assert.equal(typeof tooltrust['diffWords'], 'function');
+  assert.equal(typeof tooltrust['versionBump'], 'function');
+  assert.equal(typeof tooltrust['isCredentialName'], 'function');
+  assert.equal(tooltrust['MAX_WORD_DIFF_CELLS'], 250_000);
+});
+
 test('exports the grader', async () => {
   const tooltrust: Record<string, unknown> = await import('./index.ts');
   assert.equal(typeof tooltrust['gradeFindings'], 'function');
