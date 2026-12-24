@@ -14,6 +14,10 @@ Every rule id maps to the [OWASP MCP Top 10](https://owasp.org/www-project-mcp-t
 
 `gradeFindings(findings)` turns a version's findings into a 0–100 score, an A–F letter and a per-rule deduction breakdown, using the published rubric in [docs/PLAN.md](docs/PLAN.md#grading-rubric-v0-draft) (version `v0`). Confirmed tool-poisoning text caps the grade at D.
 
+## Badges
+
+`renderBadge(grade, { label?, showScore? })` renders a shields.io-style SVG badge for a grade (`tooltrust | A`, or `A (94)` with the score), coloured from green for A to red for F, and a grey `not graded` badge for `undefined`. The SVG has `role="img"` and a title that spells the grade out (`tooltrust: grade A, score 94 of 100`) for screen readers. A label taken from a package name is treated as untrusted: invisible and bidi characters are dropped before it is escaped, and it is clipped to its box so it cannot draw over the grade.
+
 ## Development
 
 Requires Node 22.18 or newer. No build step is needed for development: Node runs the TypeScript sources directly.

@@ -63,6 +63,8 @@ The grader (`src/grade/grade.ts`, `gradeFindings`) implements this rubric as `v0
 - The score floor is 0. Rules are graded by the severity on each finding, so new rules need no grader change.
 - Dynamic checks are reported as `not-yet-run` unless the caller says they ran.
 
+The badge renderer (`src/badge.ts`, `renderBadge`) draws shields.io's flat style without a dependency. Text widths are estimated from DejaVu Sans advance widths at 11px (a table of the printable ASCII widths; an accented letter counts as its base, a non-spacing mark as nothing, anything else, spacing and enclosing marks included, as a full em), and each text carries `textLength`, so the boxes fit whichever font in `Verdana, Geneva, DejaVu Sans` the viewer has. `textLength` cannot squeeze a single grapheme cluster, and some characters are wider than an em, so the label is also clipped to its box: an untrusted label never draws over the grade. The ids inside the SVG come from a hash of its content, so different badges inlined on one page do not share a clip path.
+
 ## Milestones
 
 | Milestone | Target | Scope |
