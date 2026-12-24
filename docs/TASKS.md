@@ -154,3 +154,35 @@ Crawlers take an injected `fetchJson(url)` / `fetchBytes(url)` function that ret
 - Depends on: TT-010, TT-015
 - Goal: `src/site/build.ts` writes a static site from scan records: one HTML page per package version (grade, badge, findings with their evidence excerpts, rubric version) and an index with client-side search over a JSON index. All package text is HTML-escaped; no third-party scripts or fonts.
 - Acceptance: tests for a page with hostile package text (escaped), the search index contents and that every generated page parses as HTML without script tags other than the bundled search.
+
+## M2 Dynamic and launch (target 19 Jul 2027)
+
+The microVM runner itself waits for a hosting decision; these tasks cover the classifier, the dynamic result model, the JSON API and the CLI.
+
+### TT-017 Dynamic run records and findings
+- Status: todo
+- Size: M
+- Depends on: TT-008
+- Goal: `src/dynamic/record.ts`: a validated record of one sandboxed run (tools listed, attempted connections, file writes, crashes, timeout) and pure rules that turn it into findings (egress attempt, write outside the package or temp folder, a listed tool that differs from the manifest), each with its OWASP id. A graded scan says dynamic checks ran only when a complete record exists. The sandbox that produces records is a later task.
+- Acceptance: fixture tests for each finding, a truncated or hostile record (result, not a throw), size caps and the grader still showing `not-yet-run` without a record.
+
+### TT-018 LLM classifier for risky description language
+- Status: todo
+- Size: M
+- Depends on: TT-003, TT-008
+- Goal: `src/classify/classify.ts`: wrap each tool description with forge-core's `asUntrustedData`, call an injected `LlmProvider` under a budget, and accept only a validated JSON answer whose quote appears exactly in the description. Confirmed findings feed the grader's tool-poisoning test; the model can add findings but never remove a rule's finding. Add forge-core as a Git dependency on a release tag.
+- Acceptance: tests with the fake provider for a confirmed finding, a made-up quote dropped, invalid JSON, a description that orders the classifier to answer clean, and a budget refusal.
+
+### TT-019 Static JSON API
+- Status: todo
+- Size: S
+- Depends on: TT-015
+- Goal: `src/api/build.ts` writes versioned JSON files from the scan store (index, one file per package version, latest grade per package) with a `schemaVersion`, rubric version and scan time, using the same safe file names as the store. Document the shapes in `docs/api.md`.
+- Acceptance: tests for the schema of each file, a hostile package name, stable output for unchanged input and the latest-version choice.
+
+### TT-020 `tooltrust check <pkg>` CLI
+- Status: todo
+- Size: M
+- Depends on: TT-019
+- Goal: `src/cli.ts` reads the JSON API (base URL configurable) and prints grade and findings for `ecosystem:name[@version]`; `--min-grade` sets the exit code for CI allowlists, and an unscanned package or unreachable API fails closed with its own exit code. Arguments parsed with `node:util` `parseArgs`; package text is stripped of control characters before printing.
+- Acceptance: tests with a fake fetch for pass, below the minimum, unscanned, a network error, a malformed response, terminal escape sequences and bad arguments.
