@@ -47,18 +47,25 @@ const HEIGHT = 20;
 const LETTERS = new Set<string>([...GRADE_BOUNDARIES.map(([letter]) => letter), 'F']);
 
 /**
- * Estimated width in pixels of `text` at 11px. ASCII uses DejaVu Sans's advance widths; an
- * accented letter counts as its base letter, a combining mark as nothing, and any other
- * character as a full em, so the estimate errs wide rather than letting text overflow.
+ * Estimated width in pixels of `text` at 11px. ASCII uses DejaVu Sans's advance widths, an
+ * accented letter (`é`) counts as its base letter, a non-spacing mark as nothing (as an em when
+ * it starts the text, where renderers draw it on a dotted circle), and any other character,
+ * spacing and enclosing marks included, as a full em. Most text errs wide, but some characters
+ * are wider than an em, so {@link renderBadge} also clips the label to its box.
  */
 export function badgeTextWidth(text: string): number {
-  let units = 0;
-  for (const char of text.normalize('NFD')) {
-    const code = char.codePointAt(0) ?? 0;
-    if (code >= 0x20 && code <= 0x7e) units += ASCII_WIDTHS[code - 0x20] ?? UNITS_PER_EM;
-    else if (!/\p{M}/u.test(char)) units += UNITS_PER_EM;
-  }
+  const units = [...text].reduce((sum, char, index) => sum + charUnits(char, index === 0), 0);
   return (units * BADGE_FONT_SIZE) / UNITS_PER_EM;
+}
+
+/** Width of one code point in font units, as {@link badgeTextWidth} counts it. */
+function charUnits(char: string, first: boolean): number {
+  if (/\p{Mn}/u.test(char)) return first ? UNITS_PER_EM : 0;
+  // Decomposed only to find the ASCII base of a precomposed letter: a Hangul syllable splits into jamo, which are letters.
+  const [base = '', ...marks] = char.normalize('NFD');
+  const code = base.codePointAt(0) ?? 0;
+  const ascii = code >= 0x20 && code <= 0x7e && marks.every((mark) => /\p{Mn}/u.test(mark));
+  return (ascii ? ASCII_WIDTHS[code - 0x20] : undefined) ?? UNITS_PER_EM;
 }
 
 /**
@@ -68,7 +75,8 @@ export function badgeTextWidth(text: string): number {
  * renders a grey `not graded` badge. Box widths come from {@link badgeTextWidth}, and each
  * text carries a `textLength`, so the layout is the same whichever font the viewer has. The
  * label is untrusted text: control, format (bidi, zero-width) and other invisible characters
- * are dropped or turned into spaces before it is escaped. Throws a `RangeError` for a letter
+ * are dropped or turned into spaces before it is escaped, and it is clipped to its box, so a
+ * label wider than estimated cannot draw over the grade. Throws a `RangeError` for a letter
  * that is not A–F or a score that is not a whole number from 0 to 100.
  */
 export function renderBadge(grade: Pick<Grade, 'letter' | 'score'> | undefined, options: BadgeOptions = {}): string {
@@ -87,8 +95,11 @@ export function renderBadge(grade: Pick<Grade, 'letter' | 'score'> | undefined, 
     `<linearGradient id="${id}-s" x2="0" y2="100%"><stop offset="0" stop-color="#bbb" stop-opacity=".1"/><stop offset="1" stop-opacity=".1"/></linearGradient>`,
     `<clipPath id="${id}-r"><rect width="${width}" height="${HEIGHT}" rx="3" fill="#fff"/></clipPath>`,
     `<g clip-path="url(#${id}-r)"><rect width="${left.width}" height="${HEIGHT}" fill="#555"/><rect x="${left.width}" width="${right.width}" height="${HEIGHT}" fill="${colour}"/><rect width="${width}" height="${HEIGHT}" fill="url(#${id}-s)"/></g>`,
+    `<clipPath id="${id}-l"><rect width="${left.width}" height="${HEIGHT}"/></clipPath>`,
     '<g fill="#fff" text-anchor="middle" font-family="Verdana,Geneva,DejaVu Sans,sans-serif" text-rendering="geometricPrecision" font-size="110">',
+    `<g clip-path="url(#${id}-l)">`,
     ...textPair(label, left, 0),
+    '</g>',
     ...textPair(message, right, left.width),
     '</g>',
     '</svg>',

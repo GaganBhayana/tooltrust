@@ -157,7 +157,7 @@ describe('renderBadge', () => {
     const ids = (svg: string): string[] => [...svg.matchAll(/ id="([^"]+)"/g)].map((m) => m[1] ?? '');
     const a = renderBadge({ letter: 'A', score: 94 });
     const b = renderBadge({ letter: 'B', score: 85 });
-    assert.equal(ids(a).length, 2);
+    assert.equal(ids(a).length, 3);
     assert.equal(ids(a).filter((id) => ids(b).includes(id)).length, 0);
     assert.deepEqual(ids(a), ids(renderBadge({ letter: 'A', score: 91 })));
     for (const id of ids(a)) assert.ok(a.includes(`url(#${id})`), id);
@@ -177,9 +177,26 @@ describe('renderBadge', () => {
     assert.equal(label({ label: '😀'.repeat(60) }), `${'😀'.repeat(MAX_BADGE_LABEL_LENGTH - 1)}…`);
   });
 
+  it('clips the label to its box, so a label wider than estimated cannot draw over the grade', () => {
+    // Spacing marks after one base letter: a single cluster that textLength cannot squeeze.
+    const root = parseXml(renderBadge({ letter: 'A', score: 95 }, { label: 'a' + '\u0BBE'.repeat(40) }));
+    const labelBox = find(root, 'rect')[1]?.attributes.width;
+    const clipped = find(root, 'g').filter((g) => g.attributes['clip-path'] !== undefined && find(g, 'text').length > 0);
+    assert.equal(clipped.length, 1);
+    const [group] = clipped;
+    assert.ok(group);
+    assert.deepEqual(find(group, 'text').map((text) => textOf(text)), ['a' + '\u0BBE'.repeat(40), 'a' + '\u0BBE'.repeat(40)]);
+    const id = /^url\(#([^)]+)\)$/.exec(group.attributes['clip-path'] ?? '')?.[1];
+    const clip = find(root, 'clipPath').find((node) => node.attributes.id === id);
+    assert.ok(clip, 'the clip path is defined');
+    assert.deepEqual(find(clip, 'rect').map((rect) => [rect.attributes.x ?? '0', rect.attributes.width]), [['0', labelBox]]);
+  });
+
   it('throws for a letter or score a grade cannot have', () => {
     assert.throws(() => renderBadge({ letter: 'E' as 'A', score: 50 }), RangeError);
     assert.throws(() => renderBadge({ letter: 'A', score: 101 }), RangeError);
+    assert.throws(() => renderBadge({ letter: 'A', score: -1 }), RangeError);
+    assert.throws(() => renderBadge({ letter: 'a' as 'A', score: 90 }), RangeError);
     assert.throws(() => renderBadge({ letter: 'A', score: 90.5 }), RangeError);
     assert.throws(() => renderBadge({ letter: 'A', score: Number.NaN }), RangeError);
   });
@@ -200,11 +217,25 @@ describe('badgeTextWidth', () => {
     assert.ok(Math.abs(badgeTextWidth('mcp-server-fetch') - 93.77) < 1);
   });
 
-  it('counts accented letters as their base, combining marks as nothing and other characters as an em', () => {
+  it('counts accented letters as their base, non-spacing marks as nothing and other characters as an em', () => {
     assert.equal(badgeTextWidth('é'), badgeTextWidth('e'));
     assert.equal(badgeTextWidth('e\u0301'), badgeTextWidth('e'));
     assert.equal(badgeTextWidth('漢'), 11);
     assert.equal(badgeTextWidth('😀'), 11);
     assert.equal(badgeTextWidth(''), 0);
+  });
+
+  it('counts spacing and enclosing marks as an em, and a mark that starts the text as an em', () => {
+    // Tamil vowel sign AA (Mc) and the combining enclosing circle (Me) have their own advance width.
+    assert.equal(badgeTextWidth('a\u0BBE'), badgeTextWidth('a') + 11);
+    assert.equal(badgeTextWidth('a\u20DD'), badgeTextWidth('a') + 11);
+    // With no base, renderers draw a non-spacing mark on a dotted circle.
+    assert.equal(badgeTextWidth('\u0301'), 11);
+    assert.equal(badgeTextWidth('\u0301\u0301'), 11);
+  });
+
+  it('counts a Hangul syllable as one em, not as the jamo it decomposes into', () => {
+    // Measured with canvas measureText in Chromium: 33px for these three syllables at 11px.
+    assert.equal(badgeTextWidth('한국어'), 33);
   });
 });
