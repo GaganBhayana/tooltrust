@@ -18,6 +18,10 @@ Every rule id maps to the [OWASP MCP Top 10](https://owasp.org/www-project-mcp-t
 
 `renderBadge(grade, { label?, showScore? })` renders a shields.io-style SVG badge for a grade (`tooltrust | A`, or `A (94)` with the score), coloured from green for A to red for F, and a grey `not graded` badge for `undefined`. The SVG has `role="img"` and a title that spells the grade out (`tooltrust: grade A, score 94 of 100`) for screen readers. A label taken from a package name is treated as untrusted: invisible and bidi characters are dropped before it is escaped, and it is clipped to its box so it cannot draw over the grade.
 
+## Crawling
+
+`crawlNpm({ fetchJson, seen })` finds MCP server versions on npm: it pages the search API for the keywords `mcp`, `mcp-server` and `modelcontextprotocol`, reads each candidate's packument, and keeps versions whose own keywords match and that either depend on `@modelcontextprotocol/sdk` or have a `bin` with `mcp` in its name, each with the reason it qualified. Versions already in `seen` are left out. The fetcher is injected (it must cap body size and time out), registry data is validated as untrusted, and anything skipped comes back in `problems` instead of a throw.
+
 ## Development
 
 Requires Node 22.18 or newer. No build step is needed for development: Node runs the TypeScript sources directly.

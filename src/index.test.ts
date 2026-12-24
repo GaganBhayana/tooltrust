@@ -51,3 +51,12 @@ test('exports the grader', async () => {
   assert.equal(typeof tooltrust['letterFor'], 'function');
   assert.equal(tooltrust['RUBRIC_VERSION'], 'v0');
 });
+
+test('exports the npm crawler', async () => {
+  const tooltrust: Record<string, unknown> = await import('./index.ts');
+  assert.equal(typeof tooltrust['crawlNpm'], 'function');
+  assert.equal(typeof tooltrust['isNpmPackageName'], 'function');
+  assert.equal(typeof tooltrust['isNpmVersion'], 'function');
+  assert.equal(tooltrust['MCP_SDK_PACKAGE'], '@modelcontextprotocol/sdk');
+  assert.equal(tooltrust['NPM_SEARCH_PAGE_SIZE'], 250);
+});
