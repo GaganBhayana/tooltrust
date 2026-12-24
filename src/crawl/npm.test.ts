@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { crawlNpm, isNpmPackageName, npmPackumentUrl, npmSearchUrl, NPM_SEARCH_KEYWORDS } from './npm.ts';
+import { crawlNpm, isNpmPackageName, isNpmVersion, npmPackumentUrl, npmSearchUrl, NPM_SEARCH_KEYWORDS } from './npm.ts';
 import { fakeFetch, KEYWORD_ONLY, packument, SDK_SERVER, searchPage } from '../../test/fixtures/npm.ts';
 
 const R = 'https://registry.npmjs.org';
@@ -18,6 +18,15 @@ test('validates package names', () => {
   for (const ok of ['a', 'weather-mcp', '@acme/weather-mcp', 'x.y_z~1', 'LegacyName']) assert.ok(isNpmPackageName(ok), ok);
   for (const bad of ['', '.hidden', '_x', '../evil', '@acme/../x', '@acme/', 'a/b', 'a b', '@/x', 'a'.repeat(215), 'é']) {
     assert.equal(isNpmPackageName(bad), false, bad);
+  }
+});
+
+test('validates versions as npm semver does', () => {
+  for (const ok of ['0.0.0', '1.0.1734567890', '9007199254740991.0.0', '1.2.3-beta.1', '1.2.3-0.a-b+build.5', '1.0.0+sha.abc']) {
+    assert.ok(isNpmVersion(ok), ok);
+  }
+  for (const bad of ['01.0.0', '1.00.0', '9007199254740992.0.0', '1.0', 'v1.0.0', '1.0.0-', '1.0.0-a..b', '1.0.0+', '__proto__', `1.0.0-${'a'.repeat(251)}`]) {
+    assert.equal(isNpmVersion(bad), false, bad);
   }
 });
 
@@ -135,6 +144,36 @@ test('stops at the page cap and reports the keyword', async () => {
   assert.equal(fetch.calls.filter((u) => u.includes('/-/v1/search')).length, 2);
 });
 
+test('a total of exactly maxPages pages is not reported as page-capped', async () => {
+  const fetch = fakeFetch({}, (url) => {
+    const from = Number(new URL(url).searchParams.get('from'));
+    return url.includes('/-/v1/search') ? { ok: true, value: searchPage(names('p', 250, from), 500) } : undefined;
+  });
+  const result = await crawlNpm({ fetchJson: fetch.fetchJson, keywords: ['mcp'], maxPages: 2 });
+  assert.equal(result.pagesRead, 2);
+  assert.deepEqual(result.pageCapped, []);
+  assert.equal(result.candidates, 500);
+});
+
+test('a failed later search page keeps the names already found', async () => {
+  const fetch = fakeFetch({
+    [search(0)]: searchPage(['early-mcp'], 600),
+    [search(1)]: { ok: false, error: { status: 503, message: 'service unavailable' } },
+    [`${R}/early-mcp`]: packument('early-mcp', { '1.0.0': SDK_SERVER }),
+  });
+  const result = await crawlNpm({ fetchJson: fetch.fetchJson, keywords: ['mcp'] });
+  assert.equal(result.pagesRead, 2);
+  assert.deepEqual(result.problems, [{ kind: 'fetch-failed', url: search(1), message: 'HTTP 503: service unavailable' }]);
+  assert.deepEqual(result.found.map((f) => f.ref.name), ['early-mcp']);
+});
+
+test('searches a keyword given twice only once', async () => {
+  const fetch = fakeFetch({ [search(0)]: searchPage(['a-mcp'], 1), [`${R}/a-mcp`]: packument('a-mcp', { '1.0.0': SDK_SERVER }) });
+  const result = await crawlNpm({ fetchJson: fetch.fetchJson, keywords: ['mcp', 'MCP'] });
+  assert.deepEqual(fetch.calls, [search(0), `${R}/a-mcp`]);
+  assert.equal(result.pagesRead, 1);
+});
+
 test('stops on an empty page even when the total says there is more', async () => {
   const fetch = fakeFetch({ [search(0)]: searchPage(['a-mcp'], 900), [search(1)]: searchPage([], 900) });
   const result = await crawlNpm({ fetchJson: fetch.fetchJson, keywords: ['mcp'] });
@@ -163,6 +202,7 @@ test('leaves out seen versions and checks only the newest versions by publish ti
     '1.5.0': { ...SDK_SERVER, time: '2026-12-01T00:00:00.000Z' },
     '0.9.0': { ...SDK_SERVER },
     'not-a-version': { ...SDK_SERVER },
+    '01.0.0': { ...SDK_SERVER, time: '2026-12-20T00:00:00.000Z' },
   });
   const routes = { [search(0)]: searchPage(['multi-mcp'], 1), [`${R}/multi-mcp`]: doc };
   const all = await crawlNpm({ fetchJson: fakeFetch(routes).fetchJson, keywords: ['mcp'] });

@@ -21,7 +21,7 @@ export interface NpmCrawlOptions {
   readonly seen?: ReadonlySet<string>;
   /** Registry base URL. Defaults to {@link NPM_REGISTRY}. */
   readonly registry?: string;
-  /** Defaults to {@link NPM_SEARCH_KEYWORDS}. */
+  /** Defaults to {@link NPM_SEARCH_KEYWORDS}. Lowercased; repeats are searched once. */
   readonly keywords?: readonly string[];
   /** Search pages read per keyword at most. Defaults to 40 (10,000 results). */
   readonly maxPages?: number;
@@ -67,8 +67,19 @@ export interface NpmCrawlResult {
 }
 
 const NAME_PATTERN = /^(?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*$/i;
-const VERSION_PATTERN = /^\d{1,9}\.\d{1,9}\.\d{1,9}(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+const NUMERIC = String.raw`(0|[1-9]\d{0,15})`;
+const IDENTIFIERS = String.raw`[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*`;
+const VERSION_PATTERN = new RegExp(String.raw`^${NUMERIC}\.${NUMERIC}\.${NUMERIC}(?:-${IDENTIFIERS})?(?:\+${IDENTIFIERS})?$`);
 const BIN_PATTERN = /^[A-Za-z0-9._@-]{1,100}$/;
+
+/**
+ * Whether `version` is a strict semver version as npm accepts it: numeric parts without
+ * leading zeros up to `Number.MAX_SAFE_INTEGER`, at most 256 characters.
+ */
+export function isNpmVersion(version: string): boolean {
+  const match = version.length <= 256 ? VERSION_PATTERN.exec(version) : null;
+  return match !== null && match.slice(1, 4).every((part) => Number.isSafeInteger(Number(part)));
+}
 
 /** Whether `name` is a valid npm package name (scoped or not, at most 214 characters). */
 export function isNpmPackageName(name: string): boolean {
@@ -125,7 +136,7 @@ interface CrawlState {
 }
 
 function readOptions(options: NpmCrawlOptions): Settings {
-  const keywords = (options.keywords ?? NPM_SEARCH_KEYWORDS).map((k) => k.toLowerCase());
+  const keywords = [...new Set((options.keywords ?? NPM_SEARCH_KEYWORDS).map((k) => k.toLowerCase()))];
   if (keywords.length === 0 || keywords.some((k) => !/^[a-z0-9._-]{1,50}$/.test(k))) {
     throw new TypeError('keywords must be 1 to 50 characters of a-z, 0-9, ".", "_" or "-"');
   }
@@ -220,7 +231,7 @@ async function readPackage(settings: Settings, state: CrawlState, name: string):
 /** Valid version keys, newest publish time first; versions without a time sort last, in reverse key order. */
 function newestVersions(versions: Record<string, unknown>, time: unknown, limit: number): string[] {
   const times = isRecord(time) ? time : {};
-  const keys = Object.keys(versions).filter((v) => v.length <= 256 && VERSION_PATTERN.test(v));
+  const keys = Object.keys(versions).filter(isNpmVersion);
   const stamp = (v: string): number => {
     const t = times[v];
     const ms = typeof t === 'string' ? Date.parse(t) : Number.NaN;
