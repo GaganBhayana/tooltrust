@@ -114,14 +114,14 @@ Crawlers take an injected `fetchJson(url)` / `fetchBytes(url)` function that ret
 - Acceptance: fixture tests for two search pages, a non-MCP package that only has the keyword, a scoped name, a malformed search page (result object, not a throw) and the page cap.
 
 ### TT-012 PyPI crawler
-- Status: todo
+- Status: done (PR #19)
 - Size: M
 - Depends on: TT-001
 - Goal: `src/crawl/pypi.ts` reads the PyPI updates RSS feed and the JSON API (`/pypi/<name>/json`) for candidate projects (names from the feed, the registry crawler and a seed list in `data/pypi-seeds.txt`), and keeps projects whose latest release declares `mcp` in `requires_dist`. Names are normalised as PEP 503 does. The RSS is parsed with a small linear reader that ignores DTDs and entities.
 - Acceptance: fixture tests for the feed, a qualifying and a non-qualifying project, name normalisation, a feed with a DOCTYPE (ignored, no entity expansion) and a missing project (404 as a result).
 
 ### TT-013 Official MCP registry crawler
-- Status: review
+- Status: review (PR #20)
 - Size: S
 - Depends on: TT-001
 - Goal: `src/crawl/registry.ts` pages the official MCP registry's server list (cursor pagination; check the live API shape against the registry docs when building and record it in a fixture) and maps each server's npm, PyPI and OCI package entries to `PackageRef`s, keeping the registry name and declared remote URLs as metadata.

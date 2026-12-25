@@ -15,3 +15,12 @@ export type FetchJsonResult = { readonly ok: true; readonly value: unknown } | {
  * Implementations are expected to cap the body size and time out; they must not throw.
  */
 export type FetchJson = (url: string) => Promise<FetchJsonResult>;
+
+/** What an injected text fetcher returns: the body as text (still untrusted) or a problem. */
+export type FetchTextResult = { readonly ok: true; readonly value: string } | { readonly ok: false; readonly error: FetchProblem };
+
+/**
+ * Fetches a URL and returns its body as text, for feeds that are not JSON (such as RSS).
+ * The same contract as {@link FetchJson}: cap the body size, time out, never throw.
+ */
+export type FetchText = (url: string) => Promise<FetchTextResult>;
