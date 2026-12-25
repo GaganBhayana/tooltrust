@@ -1,0 +1,5 @@
+# PyPI projects the PyPI crawler always reads, one name per line.
+# Blank lines and text after "#" are ignored. Names are normalised as PEP 503 does.
+mcp-server-fetch
+mcp-server-git
+mcp-server-time
