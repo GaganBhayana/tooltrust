@@ -29,7 +29,10 @@ export interface PypiCrawlOptions {
   readonly seeds?: readonly string[];
   /** Index base URL for the JSON API. Defaults to {@link PYPI_INDEX}. */
   readonly index?: string;
-  /** Distinct projects read at most. Defaults to 10,000. */
+  /**
+   * Distinct projects read at most. Defaults to 10,000. Names are taken in the order seeds,
+   * registry, feeds, so seeds are always read and feed names are the first dropped.
+   */
   readonly maxCandidates?: number;
 }
 
@@ -62,6 +65,7 @@ export interface PypiCrawlResult {
   readonly candidateCapped: boolean;
 }
 
+const SOURCE_ORDER: readonly PypiSource[] = ['feed', 'registry', 'seed'];
 const NAME_PATTERN = /^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,198}[A-Za-z0-9])?$/;
 const VERSION_PATTERN = /^[A-Za-z0-9!+._-]{1,64}$/;
 const MAX_REQUIREMENTS = 1_000;
@@ -92,7 +96,8 @@ export function parsePypiSeeds(text: string): string[] {
 /**
  * Finds PyPI projects whose latest release requires the MCP SDK. Candidate names come
  * from the feeds, the registry crawler and the seed list, normalised as PEP 503 does
- * and read once each through the JSON API. A project qualifies when `info.requires_dist`
+ * and read once each through the JSON API (seeds first, then registry names, then feed
+ * names, which is also the order the candidate cap keeps them in). A project qualifies when `info.requires_dist`
  * has a requirement on {@link PYPI_MCP_SDK} that is not limited to an extra. Requests
  * run one at a time; a 404 is reported as `not-found`.
  */
@@ -116,21 +121,23 @@ export async function crawlPypi(options: PypiCrawlOptions): Promise<PypiCrawlRes
       candidates.set(key, [source]);
     }
   };
+  // Seeds first, then registry names, then feed names, so the cap drops feed names first.
+  for (const name of options.seeds ?? []) add(name, 'seed', 'seeds');
+  for (const name of options.registryNames ?? []) add(name, 'registry', 'registry');
   let feedItems = 0;
   for (const feed of options.feeds ?? PYPI_FEEDS) {
     const names = await readFeed(options.fetchText, feed, problems);
     feedItems += names.length;
     for (const name of names) add(name, 'feed', feed);
   }
-  for (const name of options.registryNames ?? []) add(name, 'registry', 'registry');
-  for (const name of options.seeds ?? []) add(name, 'seed', 'seeds');
   const found: PypiFoundProject[] = [];
   const seen = options.seen ?? new Set<string>();
-  for (const [name, sources] of candidates) {
+  for (const [name, unordered] of candidates) {
     const project = await readProject(options.fetchJson, pypiProjectUrl(name, index), name, problems);
     if (!project || !project.qualifies) continue;
     const ref: PackageRef = { ecosystem: 'pypi', name, version: project.version };
     if (seen.has(refId(ref))) continue;
+    const sources = SOURCE_ORDER.filter((source) => unordered.includes(source));
     found.push({ ref, sources, reason: `requires_dist names ${PYPI_MCP_SDK} (from ${sources.join(', ')})` });
   }
   return { found, problems, feedItems, candidates: candidates.size, candidateCapped };

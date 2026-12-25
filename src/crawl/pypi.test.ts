@@ -50,7 +50,7 @@ test('merges names from feed, registry and seeds once each, and skips seen versi
     seeds: ['mcp-server-time'],
     seen: new Set(['pypi:mcp-server-git@1.0']),
   });
-  assert.deepEqual(fetch.calls, [json('mcp-server-git'), json('mcp-server-time')]);
+  assert.deepEqual(fetch.calls, [json('mcp-server-time'), json('mcp-server-git')]);
   assert.deepEqual(result.found.map((f) => [f.ref.name, f.ref.version, f.sources]), [['mcp-server-time', '2.1', ['registry', 'seed']]]);
 });
 
@@ -94,6 +94,21 @@ test('stops adding candidates at the cap and checks its options', async () => {
   assert.equal(result.found.length, 2);
   await assert.rejects(crawlPypi({ fetchJson: fetch.fetchJson, fetchText: fakeFetchText({}).fetchText, index: 'file:///x' }), TypeError);
   await assert.rejects(crawlPypi({ fetchJson: fetch.fetchJson, fetchText: fakeFetchText({}).fetchText, maxCandidates: 0 }), TypeError);
+});
+
+test('the candidate cap keeps seeds and registry names before feed names', async () => {
+  const feed = updatesFeed([{ name: 'f1', version: '1' }, { name: 'seed-a', version: '1' }]);
+  const fetch = fakeFetch({}, (url) => ({ ok: true, value: projectJson(url.split('/')[4] ?? '', '1', ['mcp']) }));
+  const result = await crawlPypi({
+    fetchJson: fetch.fetchJson,
+    fetchText: fakeFetchText({ [UPDATES]: feed }).fetchText,
+    feeds: [UPDATES],
+    seeds: ['seed-a'],
+    registryNames: ['reg-b'],
+    maxCandidates: 2,
+  });
+  assert.deepEqual(result.found.map((f) => [f.ref.name, f.sources]), [['seed-a', ['feed', 'seed']], ['reg-b', ['registry']]]);
+  assert.equal(result.candidateCapped, true);
 });
 
 test('the committed seed list parses', () => {
