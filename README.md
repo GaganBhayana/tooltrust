@@ -24,6 +24,8 @@ Every rule id maps to the [OWASP MCP Top 10](https://owasp.org/www-project-mcp-t
 
 `crawlPypi({ fetchJson, fetchText, seeds, registryNames, seen })` finds MCP servers on PyPI: it reads project names from PyPI's updates and new-projects RSS feeds, the registry crawler and the seed list in `data/pypi-seeds.txt` (`parsePypiSeeds`), normalises them as PEP 503 does, reads each project once through the JSON API and keeps projects whose latest release requires `mcp` (not only under an extra). The feed is read by `readRssItems`, a linear reader that skips DOCTYPEs and never expands entities. A 404 and every other index problem come back in `problems`.
 
+`crawlRegistry({ fetchJson, seen })` pages the official MCP registry's server list (`/v0/servers`, by `metadata.nextCursor`) and maps each server's npm, PyPI and OCI package entries to refs (OCI images use the new `oci` ecosystem), keeping the registry name and declared http(s) remotes. A server with remotes but no usable packages gets one `registry` ref. Unknown package types and invalid identifiers are skipped with a reason, entries marked `deleted` are left out, and paging stops on a repeated cursor, a failed page or the page cap.
+
 ## Development
 
 Requires Node 22.18 or newer. No build step is needed for development: Node runs the TypeScript sources directly.

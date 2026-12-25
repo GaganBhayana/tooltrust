@@ -28,3 +28,4 @@ export type { FetchText, FetchTextResult } from './crawl/fetch.ts';
 export * from './crawl/pypi.ts';
 export type { RssItem, RssLimits, RssResult } from './crawl/rss.ts';
 export { readRssItems } from './crawl/rss.ts';
+export * from './crawl/registry.ts';
