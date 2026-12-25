@@ -186,3 +186,29 @@ The microVM runner itself waits for a hosting decision; these tasks cover the cl
 - Depends on: TT-019
 - Goal: `src/cli.ts` reads the JSON API (base URL configurable) and prints grade and findings for `ecosystem:name[@version]`; `--min-grade` sets the exit code for CI allowlists, and an unscanned package or unreachable API fails closed with its own exit code. Arguments parsed with `node:util` `parseArgs`; package text is stripped of control characters before printing.
 - Acceptance: tests with a fake fetch for pass, below the minimum, unscanned, a network error, a malformed response, terminal escape sequences and bad arguments.
+
+## Documentation (owner request, 25 Dec 2026)
+
+These two tasks belong to no milestone and do not hold up a release. The docs describe the code on `main` when the PR opens. Anything that is not built yet is labelled **Planned** with its task id, and is never shown as working. Commands and code samples in the docs must run against today's code. A chart may only show numbers that a command in this repository printed, with that command, the commit and the date under the chart; with no measured data, there is no chart.
+
+### TT-D1 Onboarding docs
+- Status: todo
+- Size: M
+- Depends on: none
+- Goal: a README "Quick start" that runs today's library on local input: scan tool descriptions with `scanTools`, scan source for capabilities with `scanJsCapabilities` or `scanPyCapabilities`, analyse a SKILL.md with `analyseSkill`, compare two versions with `diffVersions`, grade with `gradeFindings` and render a badge with `renderBadge`. New pages in `docs/`, linked from the README:
+  - `getting-started.md`: Node 22.18+ and running from source.
+  - `configuration.md`: rule ids, severities, the OWASP mapping and the `v0` rubric.
+  - `troubleshooting.md`: source over the size limit, unparseable frontmatter, and how to read a deduction.
+  - `architecture.md`: Mermaid diagrams of the modules and of the main flow (crawl → fetch and unpack → static rules → dynamic runs → classifier → grade → site, API and badge).
+  Every crawler but npm, unpacking, the scan store, the site, dynamic runs, the classifier, the API and the CLI (TT-012 to TT-020) are labelled Planned. Fixtures with attack text are marked as test data, as the task rules require.
+- Acceptance: a test checks every relative link and anchor in `README.md` and `docs/`. Each Mermaid block uses `flowchart`, `sequenceDiagram`, `classDiagram` or `stateDiagram-v2`, and the PR says it rendered with `mmdc`. Every code sample is a file run by a test.
+
+### TT-D2 Use-case guide
+- Status: todo
+- Size: M
+- Depends on: none
+- Goal: `docs/use-cases.md`, linked from the README:
+  - **Individual developer:** checking an MCP server or skill before installing it, today by running the scanners and grader on its manifest, source or SKILL.md.
+  - **Enterprise team:** an allowlist of approved servers and skills, with rug-pull diffs between versions. The `tooltrust check` CLI gate (TT-020) and the public site are labelled Planned.
+  Each scenario has an example that runs today, rollout steps, and security notes: scanners never run the code they read, static checks are not a sandbox, and grades are rubric `v0`. Charts follow the section rule above, for example findings per rule from the committed fixtures.
+- Acceptance: the examples are files run by a test. Charts match what the examples print. Links are checked as in TT-D1.
