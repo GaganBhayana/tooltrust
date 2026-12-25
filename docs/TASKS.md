@@ -128,7 +128,7 @@ Crawlers take an injected `fetchJson(url)` / `fetchBytes(url)` function that ret
 - Acceptance: fixture tests for two pages, each package type, a server with no packages, an unknown package type (skipped with a reason) and a repeated cursor (stops instead of looping).
 
 ### TT-014 Package fetch and safe tar.gz unpack
-- Status: todo
+- Status: review
 - Size: M
 - Depends on: TT-001
 - Goal: `src/unpack/tar.ts` gunzips with `node:zlib` and reads ustar/pax entries into an in-memory file map (nothing written to disk). Limits: compressed and total unpacked size, file count, per-file size and compression ratio. Absolute paths, `..` segments, device files, symlinks and hard links are skipped and reported. The npm `package/` prefix is stripped.
