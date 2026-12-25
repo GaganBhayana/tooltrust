@@ -22,6 +22,8 @@ Every rule id maps to the [OWASP MCP Top 10](https://owasp.org/www-project-mcp-t
 
 `crawlNpm({ fetchJson, seen })` finds MCP server versions on npm: it pages the search API for the keywords `mcp`, `mcp-server` and `modelcontextprotocol`, reads each candidate's packument, and keeps versions whose own keywords match and that either depend on `@modelcontextprotocol/sdk` or have a `bin` with `mcp` in its name, each with the reason it qualified. Versions already in `seen` are left out. The fetcher is injected (it must cap body size and time out), registry data is validated as untrusted, and anything skipped comes back in `problems` instead of a throw.
 
+`crawlRegistry({ fetchJson, seen })` pages the official MCP registry's server list (`/v0/servers`, by `metadata.nextCursor`) and maps each server's npm, PyPI and OCI package entries to refs (OCI images use the new `oci` ecosystem), keeping the registry name and declared http(s) remotes. A server with remotes but no usable packages gets one `registry` ref. Unknown package types and invalid identifiers are skipped with a reason, entries marked `deleted` are left out, and paging stops on a repeated cursor, a failed page or the page cap.
+
 ## Development
 
 Requires Node 22.18 or newer. No build step is needed for development: Node runs the TypeScript sources directly.

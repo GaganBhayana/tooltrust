@@ -24,3 +24,4 @@ export * from './grade/grade.ts';
 export * from './badge.ts';
 export type { FetchJson, FetchJsonResult, FetchProblem } from './crawl/fetch.ts';
 export * from './crawl/npm.ts';
+export * from './crawl/registry.ts';

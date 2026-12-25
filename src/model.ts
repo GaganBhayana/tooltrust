@@ -1,5 +1,5 @@
 /** Every ecosystem ToolTrust scans. */
-export const ECOSYSTEMS = ['npm', 'pypi', 'registry', 'skill'] as const;
+export const ECOSYSTEMS = ['npm', 'pypi', 'oci', 'registry', 'skill'] as const;
 
 /** Where a scanned artefact comes from. */
 export type Ecosystem = (typeof ECOSYSTEMS)[number];
