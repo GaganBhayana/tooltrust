@@ -121,7 +121,7 @@ Crawlers take an injected `fetchJson(url)` / `fetchBytes(url)` function that ret
 - Acceptance: fixture tests for the feed, a qualifying and a non-qualifying project, name normalisation, a feed with a DOCTYPE (ignored, no entity expansion) and a missing project (404 as a result).
 
 ### TT-013 Official MCP registry crawler
-- Status: review (PR #20)
+- Status: done (PR #20)
 - Size: S
 - Depends on: TT-001
 - Goal: `src/crawl/registry.ts` pages the official MCP registry's server list (cursor pagination; check the live API shape against the registry docs when building and record it in a fixture) and maps each server's npm, PyPI and OCI package entries to `PackageRef`s, keeping the registry name and declared remote URLs as metadata.
