@@ -60,3 +60,12 @@ test('exports the npm crawler', async () => {
   assert.equal(tooltrust['MCP_SDK_PACKAGE'], '@modelcontextprotocol/sdk');
   assert.equal(tooltrust['NPM_SEARCH_PAGE_SIZE'], 250);
 });
+
+test('exports the archive unpacker', async () => {
+  const tooltrust = await import('./index.ts');
+  assert.equal(typeof tooltrust.unpackTarGz, 'function');
+  assert.equal(typeof tooltrust.unpackNpmTarball, 'function');
+  assert.equal(typeof tooltrust.fetchTarGz, 'function');
+  assert.equal(tooltrust.DEFAULT_UNPACK_LIMITS.maxRatio, 100);
+  assert.deepEqual(tooltrust.DEFAULT_ARCHIVE_HOSTS, ['registry.npmjs.org', 'files.pythonhosted.org']);
+});

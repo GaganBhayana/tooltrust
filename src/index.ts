@@ -29,3 +29,7 @@ export * from './crawl/pypi.ts';
 export type { RssItem, RssLimits, RssResult } from './crawl/rss.ts';
 export { readRssItems } from './crawl/rss.ts';
 export * from './crawl/registry.ts';
+export type { FetchBytes, FetchBytesResult } from './crawl/fetch.ts';
+export * from './unpack/files.ts';
+export * from './unpack/tar.ts';
+export * from './unpack/fetch.ts';

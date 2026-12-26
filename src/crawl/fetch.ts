@@ -24,3 +24,14 @@ export type FetchTextResult = { readonly ok: true; readonly value: string } | { 
  * The same contract as {@link FetchJson}: cap the body size, time out, never throw.
  */
 export type FetchText = (url: string) => Promise<FetchTextResult>;
+
+/** What an injected byte fetcher returns: the body (still untrusted) or a problem. */
+export type FetchBytesResult = { readonly ok: true; readonly value: Uint8Array } | { readonly ok: false; readonly error: FetchProblem };
+
+/**
+ * Fetches a URL and returns its body as bytes, for package archives. The same contract as
+ * {@link FetchJson}, and the body must be refused once it passes `maxBytes`. Callers check the
+ * requested URL's host; an implementation that follows redirects must check each hop the same way
+ * (or not follow them).
+ */
+export type FetchBytes = (url: string, maxBytes: number) => Promise<FetchBytesResult>;
