@@ -67,4 +67,5 @@ test('exports the archive unpacker', async () => {
   assert.equal(typeof tooltrust.unpackNpmTarball, 'function');
   assert.equal(typeof tooltrust.fetchTarGz, 'function');
   assert.equal(tooltrust.DEFAULT_UNPACK_LIMITS.maxRatio, 100);
+  assert.deepEqual(tooltrust.DEFAULT_ARCHIVE_HOSTS, ['registry.npmjs.org', 'files.pythonhosted.org']);
 });

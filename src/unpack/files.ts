@@ -12,7 +12,7 @@ export interface UnpackLimits {
   readonly maxCompressedBytes: number;
   /** Bytes of all kept files together, and of the decompressed archive stream. */
   readonly maxUnpackedBytes: number;
-  /** Number of files kept. */
+  /** Number of entries other than directories: files kept plus entries skipped. */
   readonly maxFiles: number;
   /** Bytes of any one file. */
   readonly maxFileBytes: number;
@@ -36,9 +36,9 @@ export const DEFAULT_UNPACK_LIMITS: UnpackLimits = Object.freeze({
 });
 
 /** Why an entry was left out of the file map. */
-export type SkipReason = 'absolute' | 'traversal' | 'bad-name' | 'symlink' | 'hardlink' | 'device' | 'unsupported-type' | 'duplicate';
+export type SkipReason = 'absolute' | 'traversal' | 'bad-name' | 'top-level' | 'symlink' | 'hardlink' | 'device' | 'unsupported-type' | 'duplicate';
 
-/** An entry left out of the file map. `path` is display text: control characters escaped, capped length. */
+/** An entry left out of the file map. `path` is display text: control and bidi characters escaped, capped length. */
 export interface SkippedEntry {
   readonly path: string;
   readonly reason: SkipReason;
@@ -46,7 +46,7 @@ export interface SkippedEntry {
 
 /** Why an archive could not be unpacked. */
 export interface UnpackError {
-  readonly code: 'compressed-size' | 'unpacked-size' | 'file-count' | 'file-size' | 'ratio' | 'not-gzip' | 'truncated' | 'corrupt' | 'fetch';
+  readonly code: 'compressed-size' | 'unpacked-size' | 'file-count' | 'file-size' | 'ratio' | 'not-gzip' | 'truncated' | 'corrupt' | 'fetch' | 'integrity';
   /** Written by ToolTrust; never quotes archive contents except through {@link displayPath}. */
   readonly message: string;
 }
@@ -58,9 +58,9 @@ export type UnpackResult =
 
 const MAX_DISPLAY_PATH = 200;
 
-/** Makes an untrusted entry name safe to show: control characters escaped, at most 200 characters. */
+/** Makes an untrusted entry name safe to show: control and bidi characters escaped, at most 200 characters. */
 export function displayPath(name: string): string {
-  const escaped = name.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
+  const escaped = name.replace(/[\u0000-\u001f\u007f-\u009f\u200e\u200f\u2028-\u202e\u2066-\u2069]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
   return escaped.length > MAX_DISPLAY_PATH ? `${escaped.slice(0, MAX_DISPLAY_PATH)}…` : escaped;
 }
 

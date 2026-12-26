@@ -41,17 +41,29 @@ export function tarEntry(spec: TarEntrySpec): Uint8Array {
   if (spec.format === 'gnu') put(header, 257, 'ustar  \u0000', 8);
   else { put(header, 257, 'ustar\u0000', 6); put(header, 263, '00', 2); }
   if (spec.prefix !== undefined) put(header, 345, spec.prefix, 155);
-  header.fill(0x20, 148, 156);
-  let sum = 0;
-  for (const b of header) sum += b;
-  put(header, 148, `${sum.toString(8).padStart(6, '0')}\u0000 `, 8);
+  rechecksum(header);
   const padded = new Uint8Array(Math.ceil(data.length / 512) * 512);
   padded.set(data);
   return concat([header, padded]);
 }
 
-/** A pax extended header entry carrying the given records. */
-export function paxEntry(records: Record<string, string>): Uint8Array {
+/**
+ * Rewrites the checksum of the header at the start of `entry` after a test edits it. `signed`
+ * writes the sum of the bytes read as signed, which some old tars did.
+ */
+export function rechecksum(entry: Uint8Array, signed = false): Uint8Array {
+  entry.fill(0x20, 148, 156);
+  let sum = 0;
+  for (let i = 0; i < 512; i++) {
+    const b = entry[i] ?? 0;
+    sum += signed && b > 127 ? b - 256 : b;
+  }
+  put(entry, 148, `${sum.toString(8).padStart(6, '0')}\u0000 `, 8);
+  return entry;
+}
+
+/** The body of a pax header: `<len> <key>=<value>\n` records. */
+export function paxRecords(records: Record<string, string>): string {
   let body = '';
   for (const [key, value] of Object.entries(records)) {
     const tail = ` ${key}=${value}\n`;
@@ -59,7 +71,12 @@ export function paxEntry(records: Record<string, string>): Uint8Array {
     len += String(len + String(len).length).length;
     body += `${len}${tail}`;
   }
-  return tarEntry({ name: 'PaxHeader', type: 'x', data: body });
+  return body;
+}
+
+/** A pax extended header entry carrying the given records. */
+export function paxEntry(records: Record<string, string>, type = 'x'): Uint8Array {
+  return tarEntry({ name: 'PaxHeader', type, data: paxRecords(records) });
 }
 
 /** Joins entries and, unless `end` is false, the two zero blocks that end an archive. */
