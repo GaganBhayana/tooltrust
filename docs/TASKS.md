@@ -160,7 +160,7 @@ Crawlers take an injected `fetchJson(url)` / `fetchBytes(url)` function that ret
 The microVM runner itself waits for a hosting decision; these tasks cover the classifier, the dynamic result model, the JSON API and the CLI.
 
 ### TT-017 Dynamic run records and findings
-- Status: review
+- Status: review (PR #22)
 - Size: M
 - Depends on: TT-008
 - Goal: `src/dynamic/record.ts`: a validated record of one sandboxed run (tools listed, attempted connections, file writes, crashes, timeout) and pure rules that turn it into findings (egress attempt, write outside the package or temp folder, a listed tool that differs from the manifest), each with its OWASP id. A graded scan says dynamic checks ran only when a complete record exists. The sandbox that produces records is a later task.
