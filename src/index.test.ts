@@ -61,6 +61,13 @@ test('exports the npm crawler', async () => {
   assert.equal(tooltrust['NPM_SEARCH_PAGE_SIZE'], 250);
 });
 
+test('exports the dynamic run record reader', async () => {
+  const tooltrust = await import('./index.ts');
+  assert.equal(typeof tooltrust.parseRunRecordJson, 'function');
+  assert.equal(typeof tooltrust.dynamicFindings, 'function');
+  assert.equal(tooltrust.dynamicStatus(undefined), 'not-yet-run');
+});
+
 test('exports the archive unpacker', async () => {
   const tooltrust = await import('./index.ts');
   assert.equal(typeof tooltrust.unpackTarGz, 'function');

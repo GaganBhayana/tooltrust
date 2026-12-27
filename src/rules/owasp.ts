@@ -107,6 +107,13 @@ const RULE_TABLE: readonly (readonly [string, readonly OwaspMcpId[]])[] = [
   ['diff.silent-credential', ['MCP01:2025', 'MCP04:2025']],
   ['diff.silent-description', ['MCP03:2025', 'MCP04:2025']],
   ['diff.silent-surface', ['MCP02:2025', 'MCP04:2025']],
+
+  // Dynamic runs (TT-017): a connection tried with egress denied may send data out; a write past
+  // the package and temp folders reaches past scope; a tool that differs at run time from the
+  // published manifest shows users other text than the model gets.
+  ['dynamic.egress-attempt', ['MCP02:2025', 'MCP10:2025']],
+  ['dynamic.write-outside', ['MCP02:2025']],
+  ['dynamic.tool-mismatch', ['MCP03:2025', 'MCP04:2025']],
 ];
 
 const NONE: readonly OwaspMcpCategory[] = Object.freeze([]);
