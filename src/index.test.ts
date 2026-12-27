@@ -67,3 +67,12 @@ test('exports the dynamic run record reader', async () => {
   assert.equal(typeof tooltrust.dynamicFindings, 'function');
   assert.equal(tooltrust.dynamicStatus(undefined), 'not-yet-run');
 });
+
+test('exports the archive unpacker', async () => {
+  const tooltrust = await import('./index.ts');
+  assert.equal(typeof tooltrust.unpackTarGz, 'function');
+  assert.equal(typeof tooltrust.unpackNpmTarball, 'function');
+  assert.equal(typeof tooltrust.fetchTarGz, 'function');
+  assert.equal(tooltrust.DEFAULT_UNPACK_LIMITS.maxRatio, 100);
+  assert.deepEqual(tooltrust.DEFAULT_ARCHIVE_HOSTS, ['registry.npmjs.org', 'files.pythonhosted.org']);
+});
