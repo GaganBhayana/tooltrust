@@ -2,6 +2,7 @@ import { posix } from 'node:path';
 import { ECOSYSTEMS } from '../model.ts';
 import type { Ecosystem, Finding, PackageRef, Severity, ToolDef } from '../model.ts';
 import type { DynamicStatus } from '../grade/grade.ts';
+import { revealInvisible } from '../unicode/detect.ts';
 
 /** The record format this module reads. */
 export const DYNAMIC_RECORD_FORMAT = 'tooltrust-dynamic-v1';
@@ -80,9 +81,12 @@ export type DynamicRecordResult = { readonly ok: true; readonly value: DynamicRu
 
 class Invalid extends Error {
   readonly path: string;
-  constructor(path: string, message: string) {
+  /** Over a cap (a list or a string), so the error code is `too-large`. */
+  readonly tooLarge: boolean;
+  constructor(path: string, message: string, tooLarge = false) {
     super(message);
     this.path = path;
+    this.tooLarge = tooLarge;
   }
 }
 
@@ -106,8 +110,7 @@ export function parseRunRecord(value: unknown, limits: Partial<DynamicRecordLimi
     return { ok: true, value: readRecord(value, l) };
   } catch (e) {
     if (!(e instanceof Invalid)) throw e;
-    const tooMany = e.message.startsWith('more than');
-    return { ok: false, error: { code: tooMany ? 'too-large' : 'invalid-record', path: e.path, message: `${e.path}: ${e.message}` } };
+    return { ok: false, error: { code: e.tooLarge ? 'too-large' : 'invalid-record', path: e.path, message: `${e.path}: ${e.message}` } };
   }
 }
 
@@ -125,8 +128,8 @@ function readRecord(value: unknown, l: DynamicRecordLimits): DynamicRunRecord {
     finishedAt: time(r['finishedAt'], 'finishedAt'),
     complete: bool(r['complete'], 'complete'),
     timedOut: bool(r['timedOut'], 'timedOut'),
-    packageDir: absPath(r['packageDir'], 'packageDir', l.maxString),
-    tempDirs: list(r['tempDirs'], 'tempDirs', l.maxTempDirs, (v, at) => absPath(v, at, l.maxString)),
+    packageDir: folder(r['packageDir'], 'packageDir', l.maxString),
+    tempDirs: list(r['tempDirs'], 'tempDirs', l.maxTempDirs, (v, at) => folder(v, at, l.maxString)),
     tools: list(r['tools'], 'tools', l.maxTools, (v, at) => {
       const t = obj(v, at);
       return { name: nonEmpty(t['name'], `${at}.name`, 256), description: str(t['description'], `${at}.description`, l.maxString) };
@@ -157,7 +160,7 @@ function obj(v: unknown, at: string): Record<string, unknown> {
 }
 function str(v: unknown, at: string, max: number): string {
   if (typeof v !== 'string') throw new Invalid(at, 'must be a string');
-  if (v.length > max) throw new Invalid(at, `is longer than ${max} characters`);
+  if (v.length > max) throw new Invalid(at, `is longer than ${max} characters`, true);
   return v;
 }
 function nonEmpty(v: unknown, at: string, max: number): string {
@@ -183,9 +186,15 @@ function absPath(v: unknown, at: string, max: number): string {
   if (!s.startsWith('/') || s.includes('\u0000')) throw new Invalid(at, 'must be an absolute POSIX path');
   return s;
 }
+/** A folder the server may write under; the root would allow every write, so it is refused. */
+function folder(v: unknown, at: string, max: number): string {
+  const s = absPath(v, at, max);
+  if (posix.normalize(s).replace(/\/+$/, '') === '') throw new Invalid(at, 'must not be the root folder');
+  return s;
+}
 function list<T>(v: unknown, at: string, max: number, item: (v: unknown, at: string) => T): T[] {
   if (!Array.isArray(v)) throw new Invalid(at, 'must be an array');
-  if (v.length > max) throw new Invalid(at, `more than ${max} entries`);
+  if (v.length > max) throw new Invalid(at, `more than ${max} entries`, true);
   const out: T[] = [];
   for (let i = 0; i < v.length; i++) out.push(item(v[i], `${at}[${i}]`));
   return out;
@@ -218,26 +227,29 @@ export function dynamicFindings(record: DynamicRunRecord, options: DynamicFindin
   const seen = new Set<string>();
   for (const c of record.connections) {
     if (LOOPBACK.test(c.host)) continue;
-    const target = `${c.protocol} ${c.host}:${c.port}`;
+    const target = `${c.protocol} ${c.host.toLowerCase()}:${c.port}`;
     if (seen.has(target)) continue;
     seen.add(target);
-    findings.push(finding('egress-attempt', `Tried to connect to ${c.host} port ${c.port} (${c.protocol})`, { excerpt: excerpt(target) }));
+    findings.push(finding('egress-attempt', `Tried to connect to ${c.host.toLowerCase()} port ${c.port} (${c.protocol})`, { excerpt: excerpt(target) }));
   }
   const allowed = [record.packageDir, ...record.tempDirs].map((d) => posix.normalize(d).replace(/\/+$/, ''));
   const written = new Set<string>();
   for (const raw of record.fileWrites) {
     const path = posix.normalize(raw);
     if (HARMLESS_WRITES.has(path) || written.has(path)) continue;
-    if (allowed.some((dir) => dir === '' || path === dir || path.startsWith(`${dir}/`))) continue;
+    if (allowed.some((dir) => path === dir || path.startsWith(`${dir}/`))) continue;
     written.add(path);
     findings.push(finding('write-outside', 'Wrote outside the package and temporary folders', { path: excerpt(path), excerpt: excerpt(raw) }));
   }
   if (options.manifestTools !== undefined) {
     const published = new Map(options.manifestTools.map((t) => [t.name, t.description]));
-    const named = new Set<string>();
+    // Each distinct name and description is checked: which of two same-named tools a client keeps
+    // is up to the client, so a second copy with other text must not hide behind the first.
+    const listed = new Set<string>();
     for (const tool of record.tools) {
-      if (named.has(tool.name)) continue;
-      named.add(tool.name);
+      const key = `${tool.name}\u0000${tool.description}`;
+      if (listed.has(key)) continue;
+      listed.add(key);
       const description = published.get(tool.name);
       if (description === undefined) findings.push(finding('tool-mismatch', 'Lists a tool that is not in the published manifest', { excerpt: excerpt(tool.name) }));
       else if (description !== tool.description) findings.push(finding('tool-mismatch', 'A tool description differs from the published manifest', { excerpt: excerpt(`${tool.name}: ${tool.description}`) }));
@@ -256,6 +268,13 @@ function finding(kind: keyof typeof DYNAMIC_RULES, message: string, evidence: Fi
   return { ruleId: rule.id, severity: rule.severity, message, evidence };
 }
 
+const MAX_EXCERPT = 200;
+
+/**
+ * Untrusted record text made safe to show: invisible, tag and bidi characters spelled out as
+ * `<U+XXXX>`, control and line-break characters as spaces, cut to 200 code points.
+ */
 function excerpt(text: string): string {
-  return text.length > 200 ? `${text.slice(0, 200)}…` : text;
+  const shown = [...revealInvisible(text).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, ' ')];
+  return shown.length > MAX_EXCERPT ? `${shown.slice(0, MAX_EXCERPT).join('')}…` : shown.join('');
 }
