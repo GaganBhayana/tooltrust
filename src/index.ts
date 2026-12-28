@@ -32,5 +32,6 @@ export * from './crawl/registry.ts';
 export type { FetchBytes, FetchBytesResult } from './crawl/fetch.ts';
 export * from './unpack/files.ts';
 export * from './unpack/tar.ts';
+export * from './unpack/zip.ts';
 export * from './unpack/fetch.ts';
 export * from './dynamic/record.ts';
