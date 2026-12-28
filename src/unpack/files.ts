@@ -44,9 +44,21 @@ export interface SkippedEntry {
   readonly reason: SkipReason;
 }
 
-/** Why an archive could not be unpacked. */
+/** Why an archive could not be unpacked. `unsupported` is a zip feature the reader refuses (ZIP64, encryption, other methods). */
 export interface UnpackError {
-  readonly code: 'compressed-size' | 'unpacked-size' | 'file-count' | 'file-size' | 'ratio' | 'not-gzip' | 'truncated' | 'corrupt' | 'fetch' | 'integrity';
+  readonly code:
+    | 'compressed-size'
+    | 'unpacked-size'
+    | 'file-count'
+    | 'file-size'
+    | 'ratio'
+    | 'not-gzip'
+    | 'not-zip'
+    | 'truncated'
+    | 'corrupt'
+    | 'unsupported'
+    | 'fetch'
+    | 'integrity';
   /** Written by ToolTrust; never quotes archive contents except through {@link displayPath}. */
   readonly message: string;
 }
