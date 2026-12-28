@@ -12,6 +12,7 @@ const EOCD_SIG = 0x06054b50;
 const ZIP64_LOCATOR_SIG = 0x07064b50;
 const CENTRAL_SIG = 0x02014b50;
 const LOCAL_SIG = 0x04034b50;
+const DESCRIPTOR_SIG = 0x08074b50;
 const EOCD_SIZE = 22;
 const CENTRAL_SIZE = 46;
 const LOCAL_SIZE = 30;
@@ -40,7 +41,8 @@ interface Entry {
   readonly start: number;
   readonly dataStart: number;
   readonly dataEnd: number;
-  readonly mode: number;
+  /** A data descriptor follows the data (flag bit 3). */
+  readonly descriptor: boolean;
 }
 
 /**
@@ -50,14 +52,17 @@ interface Entry {
  * fails wherever it, or another reader, could see different files: the end record is found as
  * `zipfile` finds it, the central directory must sit just before it (no prepended data), entries
  * are read by the directory's size and must fill it exactly, names are UTF-8 or code page 437 as
- * the UTF-8 flag says, every local header must agree with its directory entry, entries must not
- * overlap, and each file must inflate to exactly its declared size and CRC-32.
+ * the UTF-8 flag says, every local header must agree with its directory entry, the entries must
+ * fill every byte before the directory with no gap or overlap (so a reader that walks local
+ * headers in order, as streaming unzips do, meets the same entries), and each file must inflate to
+ * exactly its declared size and CRC-32.
  *
  * ZIP64, encryption, methods other than stored and deflate (bzip2 and lzma included), multi-disk
  * archives and the Unicode Path extra field are refused as `unsupported`; with the default limits a
  * wheel that truly needs ZIP64 is over them anyway. Directories are dropped; absolute paths, `..`
- * segments, bad names, symlinks and devices (by Unix mode) are skipped and reported; a repeated
- * path keeps the last copy. Any limit or framing problem fails the whole unpack with a result,
+ * segments and bad names are skipped and reported; a repeated path keeps the last copy. The Unix
+ * mode is ignored: pip writes every member as a regular file holding its bytes, so an entry marked
+ * as a symlink or device is kept as a file. Any limit or framing problem fails the whole unpack with a result,
  * never a throw (bad options do throw).
  */
 export function unpackZip(archive: Uint8Array, options: ZipUnpackOptions = {}): UnpackResult {
@@ -69,8 +74,8 @@ export function unpackZip(archive: Uint8Array, options: ZipUnpackOptions = {}): 
   if (!end.ok) return end;
   const entries = readCentralDirectory(archive, view, end.value, limits);
   if (!entries.ok) return entries;
-  const overlap = findOverlap(entries.value);
-  if (overlap !== undefined) return fail('corrupt', `entries overlap at byte ${overlap}`);
+  const layout = checkLayout(view, entries.value, end.value.cdOffset);
+  if (layout !== undefined) return layout;
   return extract(archive, entries.value, limits);
 }
 
@@ -140,7 +145,6 @@ function readCentralDirectory(archive: Uint8Array, view: DataView, end: EndRecor
     const extraLength = view.getUint16(pos + 30, true);
     const commentLength = view.getUint16(pos + 32, true);
     const diskStart = view.getUint16(pos + 34, true);
-    const mode = view.getUint32(pos + 38, true) >>> 16;
     const start = view.getUint32(pos + 42, true);
     const next = pos + CENTRAL_SIZE + nameLength + extraLength + commentLength;
     if (next > cdEnd) return fail('corrupt', `central directory ends inside an entry ${at}`);
@@ -162,7 +166,7 @@ function readCentralDirectory(archive: Uint8Array, view: DataView, end: EndRecor
     const local = checkLocal(archive, view, start, { nameBytes, flags, method, crc, compressedSize, size }, at);
     if (!local.ok) return local;
     if (local.dataEnd > end.cdOffset) return fail('corrupt', `entry data runs into the central directory ${at}`);
-    out.push({ name, method, crc, compressedSize, size, start, dataStart: local.dataStart, dataEnd: local.dataEnd, mode });
+    out.push({ name, method, crc, compressedSize, size, start, dataStart: local.dataStart, dataEnd: local.dataEnd, descriptor: (flags & DESCRIPTOR_FLAG) !== 0 });
   }
   if (out.length !== end.entries) return fail('corrupt', `the end record counts ${end.entries} entries but the directory holds ${out.length}`);
   return { ok: true, value: out };
@@ -224,14 +228,49 @@ function checkExtra(extra: Uint8Array): 'unicode-path' | 'malformed' | undefined
   return undefined;
 }
 
-/** The start offset of the first pair of entries whose header and data ranges overlap, if any. */
-function findOverlap(entries: readonly Entry[]): number | undefined {
+/**
+ * Checks that the entries, in offset order, fill `[0, cdOffset)` exactly: the first local header
+ * at 0, each next one right after the previous entry's data and data descriptor, and the last one
+ * ending at the central directory. `zipfile` reads only what the directory points at, but a reader
+ * that walks local headers in order would also extract an entry hidden in a prefix or a gap.
+ */
+function checkLayout(view: DataView, entries: readonly Entry[], cdOffset: number): Failure | undefined {
   const sorted = [...entries].sort((a, b) => a.start - b.start);
-  for (let i = 1; i < sorted.length; i++) {
-    const before = sorted[i - 1] as Entry;
-    const entry = sorted[i] as Entry;
-    if (entry.start < before.dataEnd) return entry.start;
+  let pos = 0;
+  for (const [i, entry] of sorted.entries()) {
+    if (entry.start < pos) return fail('corrupt', `entries overlap at byte ${entry.start}`);
+    if (entry.start > pos) return fail('corrupt', `${entry.start - pos} bytes at byte ${pos} belong to no entry`);
+    const next = sorted[i + 1]?.start ?? cdOffset;
+    if (next < entry.dataEnd) return fail('corrupt', `entries overlap at byte ${next}`);
+    pos = entry.dataEnd;
+    if (entry.descriptor) {
+      const problem = checkDescriptor(view, entry, next - entry.dataEnd);
+      if (problem !== undefined) return fail('corrupt', `${problem} after ${displayPath(entry.name)}`);
+      pos = next;
+    }
   }
+  if (pos !== cdOffset) return fail('corrupt', `${cdOffset - pos} bytes at byte ${pos} belong to no entry`);
+  return undefined;
+}
+
+/**
+ * Checks the data descriptor of `length` bytes after an entry's data: 12 or 20 bytes (CRC and
+ * 4- or 8-byte sizes), or 16 or 24 with the signature first, as `zipfile` writes when streaming.
+ * Its CRC and sizes must match the directory. Returns what is wrong, or `undefined`.
+ */
+function checkDescriptor(view: DataView, entry: Entry, length: number): string | undefined {
+  const signed = length === 16 || length === 24;
+  if (length !== 12 && length !== 20 && !signed) return 'no data descriptor of a known size';
+  let at = entry.dataEnd;
+  if (signed) {
+    if (view.getUint32(at, true) !== DESCRIPTOR_SIG) return 'a data descriptor without its signature';
+    at += 4;
+  }
+  const wide = length === 20 || length === 24;
+  const crc = view.getUint32(at, true);
+  const compressed = wide ? Number(view.getBigUint64(at + 4, true)) : view.getUint32(at + 4, true);
+  const size = wide ? Number(view.getBigUint64(at + 12, true)) : view.getUint32(at + 8, true);
+  if (crc !== entry.crc || compressed !== entry.compressedSize || size !== entry.size) return 'a data descriptor that disagrees with the central directory';
   return undefined;
 }
 
@@ -248,7 +287,7 @@ function extract(archive: Uint8Array, entries: readonly Entry[], limits: UnpackL
       continue;
     }
     const shown = displayPath(entry.name);
-    const where = modeSkip(entry.mode) ?? normalisedPath(entry.name);
+    const where = normalisedPath(entry.name);
     if (!where.ok) {
       skipped.push({ path: shown, reason: where.reason });
       continue;
@@ -286,14 +325,6 @@ function inflate(body: Uint8Array, entry: Entry): { ok: true; value: Uint8Array 
   if (data.length !== entry.size) return fail('corrupt', `${shown} is ${data.length} bytes, not its declared ${entry.size}`);
   if (crc32(data) !== entry.crc) return fail('corrupt', `${shown} does not match its CRC-32`);
   return { ok: true, value: data };
-}
-
-/** Symlinks and devices by the Unix file type in the mode; regular files and no mode are kept. */
-function modeSkip(mode: number): { ok: false; reason: SkipReason } | undefined {
-  const type = mode & 0o170000;
-  if (type === 0o120000) return { ok: false, reason: 'symlink' };
-  if (type === 0o020000 || type === 0o060000 || type === 0o010000 || type === 0o140000) return { ok: false, reason: 'device' };
-  return undefined;
 }
 
 function normalisedPath(name: string): { ok: true; path: string } | { ok: false; reason: SkipReason } {

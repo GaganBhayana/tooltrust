@@ -29,6 +29,14 @@ export interface ZipEntrySpec {
   readonly cd?: ZipHeaderOverrides & { readonly offset?: number };
   /** Fields written in the local header only. */
   readonly local?: ZipHeaderOverrides;
+  /**
+   * The data descriptor after the data. Defaults to `signed` (signature, CRC, 4-byte sizes, as
+   * `zipfile` writes when streaming) when `flags` has bit 3, else none. `zip64` and
+   * `zip64-unsigned` use 8-byte sizes; raw bytes are written as given.
+   */
+  readonly descriptor?: 'signed' | 'unsigned' | 'zip64' | 'zip64-unsigned' | 'none' | Uint8Array;
+  /** Bytes written after the entry (and its descriptor) that no entry accounts for. */
+  readonly gapAfter?: Uint8Array;
 }
 
 /** Archive-level options for {@link makeZip}. */
@@ -77,6 +85,16 @@ function concat(parts: readonly Uint8Array[]): Uint8Array {
   return out;
 }
 
+/** The data descriptor bytes for an entry. */
+function descriptorBytes(kind: NonNullable<ZipEntrySpec['descriptor']>, crc: number, compressed: number, size: number): Uint8Array {
+  if (kind instanceof Uint8Array) return kind;
+  if (kind === 'none') return new Uint8Array();
+  const sig: (readonly [2 | 4, number])[] = kind === 'signed' || kind === 'zip64' ? [[4, 0x08074b50]] : [];
+  const wide = kind === 'zip64' || kind === 'zip64-unsigned';
+  const sizes: (readonly [2 | 4, number])[] = wide ? [[4, compressed], [4, 0], [4, size], [4, 0]] : [[4, compressed], [4, size]];
+  return record([...sig, [4, crc], ...sizes]);
+}
+
 /** Writes a zip with one local header and central directory entry per spec. */
 export function makeZip(entries: readonly ZipEntrySpec[], spec: ZipSpec = {}): Uint8Array {
   const prefix = spec.prefix ?? new Uint8Array();
@@ -98,6 +116,8 @@ export function makeZip(entries: readonly ZipEntrySpec[], spec: ZipSpec = {}): U
       [[4, 0x04034b50], [2, 20], [2, l.flags], [2, l.method], [2, 0], [2, 0x21], [4, l.crc], [4, l.compressedSize], [4, l.size], [2, l.name.length], [2, 0]],
       l.name,
       body,
+      descriptorBytes(entry.descriptor ?? (flags & 0x0008 ? 'signed' : 'none'), base.crc, base.compressedSize, base.size),
+      entry.gapAfter ?? new Uint8Array(),
     );
     const madeBy = entry.unixMode === undefined ? 20 : 0x0300 | 20;
     const external = entry.unixMode === undefined ? 0 : (entry.unixMode << 16) >>> 0;

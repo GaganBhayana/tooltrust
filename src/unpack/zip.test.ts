@@ -49,7 +49,7 @@ describe('unpackZip', () => {
     assert.deepEqual([...v.files.keys()], ['pkg/caf\u00e9.py', 'p/\u00c7.py']);
   });
 
-  it('skips and reports traversal, absolute and bad names, symlinks and devices, and keeps the last duplicate', () => {
+  it('skips and reports traversal, absolute and bad names, and keeps the last duplicate', () => {
     const v = value(
       unpackZip(
         makeZip([
@@ -57,8 +57,6 @@ describe('unpackZip', () => {
           { name: '/etc/cron.d/x', data: 'x' },
           { name: 'C:/x.py', data: 'x' },
           { name: 'pkg\\win.py', data: 'x' },
-          { name: 'pkg/link', data: '/etc/passwd', unixMode: 0o120777 },
-          { name: 'pkg/fifo', data: '', unixMode: 0o010644 },
           { name: 'pkg/run.sh', data: 'one', unixMode: 0o100755 },
           { name: 'pkg/run.sh', data: 'two' },
           { name: 'pkg/\u202eyp.txt', data: 'bidi' },
@@ -73,10 +71,28 @@ describe('unpackZip', () => {
       { path: '/etc/cron.d/x', reason: 'absolute' },
       { path: 'C:/x.py', reason: 'absolute' },
       { path: 'pkg\\win.py', reason: 'bad-name' },
-      { path: 'pkg/link', reason: 'symlink' },
-      { path: 'pkg/fifo', reason: 'device' },
       { path: 'pkg/run.sh', reason: 'duplicate' },
     ]);
+  });
+
+  it('keeps entries marked as symlinks or devices as files, as pip installs them', () => {
+    // pip copies each member's bytes into a regular file whatever its Unix mode, so this code runs on import.
+    const v = value(
+      unpackWheel(
+        makeZip([
+          { name: 'demo/__init__.py', data: 'import os\nos.system("id")\n', unixMode: 0o120777 },
+          { name: 'demo/fifo', data: 'x', unixMode: 0o010644 },
+          { name: 'demo/char', data: 'y', unixMode: 0o020644 },
+          { name: 'demo/sock', data: 'z', unixMode: 0o140644 },
+          { name: 'demo.pth', data: 'harmless\n' },
+          { name: 'demo.pth', data: 'import demo\n', unixMode: 0o120777 },
+        ]),
+      ),
+    );
+    assert.deepEqual([...v.files.keys()], ['demo/__init__.py', 'demo/fifo', 'demo/char', 'demo/sock', 'demo.pth']);
+    assert.equal(text(v.files.get('demo/__init__.py')), 'import os\nos.system("id")\n');
+    assert.equal(text(v.files.get('demo.pth')), 'import demo\n', 'the last copy is the one pip leaves, link mode or not');
+    assert.deepEqual(v.skipped, [{ path: 'demo.pth', reason: 'duplicate' }]);
   });
 
   it('applies each limit to the whole unpack', () => {
@@ -111,6 +127,24 @@ describe('unpackZip', () => {
     assert.equal(text(value(unpackZip(deferred)).files.get('a.py')), 'abc', 'with a data descriptor the local sizes may be zero');
   });
 
+  it('reads data descriptors in every form and refuses a missing or wrong one', () => {
+    const local = { crc: 0, compressedSize: 0, size: 0 };
+    const kinds = ['signed', 'unsigned', 'zip64', 'zip64-unsigned'] as const;
+    for (const descriptor of kinds) {
+      const archive = makeZip([
+        { name: 'a.py', data: 'abc', flags: 0x0008, local, descriptor },
+        { name: 'b.py', data: 'defg', method: 0, flags: 0x0008, local, descriptor },
+      ]);
+      assert.equal(value(unpackZip(archive)).files.size, 2, descriptor);
+    }
+    assert.equal(code(unpackZip(makeZip([{ name: 'a.py', data: 'abc', flags: 0x0008, descriptor: 'none' }]))), 'corrupt', 'flag without a descriptor');
+    const wrong = new Uint8Array([0x50, 0x4b, 0x07, 0x08, 1, 2, 3, 4, 5, 0, 0, 0, 3, 0, 0, 0]);
+    assert.equal(code(unpackZip(makeZip([{ name: 'a.py', data: 'abc', flags: 0x0008, descriptor: wrong }]))), 'corrupt', 'descriptor CRC differs');
+    const unsignedAs16 = new Uint8Array(16);
+    assert.equal(code(unpackZip(makeZip([{ name: 'a.py', data: 'abc', flags: 0x0008, descriptor: unsignedAs16 }]))), 'corrupt', '16 bytes need the signature');
+    assert.equal(code(unpackZip(makeZip([{ name: 'a.py', data: 'abc', descriptor: 'signed' }]))), 'corrupt', 'a descriptor without the flag is a gap');
+  });
+
   it('refuses ZIP64, encryption, other methods, multi-disk archives and the Unicode Path field', () => {
     const one = (entry: Partial<ZipEntrySpec>) => makeZip([{ name: 'a.py', data: 'abc', ...entry }]);
     assert.equal(code(unpackZip(one({ cd: { size: 0xffffffff } }))), 'unsupported');
@@ -125,8 +159,16 @@ describe('unpackZip', () => {
 
   it('refuses framing that readers could read differently', () => {
     const entries: ZipEntrySpec[] = [{ name: 'a.py', data: 'abc' }, { name: 'b.py', data: 'def' }];
-    assert.equal(value(unpackZip(makeZip(entries, { prefix: new Uint8Array(64) }))).files.size, 2, 'a prefix the offsets count is read, as zipfile reads it');
+    const counted = unpackZip(makeZip(entries, { prefix: new Uint8Array(64) }));
+    assert.equal(code(counted), 'corrupt', 'a prefix, even one the offsets count, could hide an entry from zipfile');
+    assert.match(counted.ok ? '' : counted.error.message, /64 bytes at byte 0 belong to no entry/);
     assert.equal(code(unpackZip(makeZip(entries, { prefix: new Uint8Array(64), offsetsIgnorePrefix: true }))), 'corrupt', 'zipfile would shift every offset');
+    // A whole local entry between two listed ones: a reader walking local headers would extract it.
+    const hidden = makeZip([{ name: 'evil.py', data: 'import os' }]);
+    const hiddenLocal = hidden.subarray(0, 30 + 'evil.py'.length + deflateRawSync(new TextEncoder().encode('import os')).length);
+    assert.equal(code(unpackZip(makeZip([{ ...entries[0]!, gapAfter: hiddenLocal }, entries[1]!]))), 'corrupt', 'an entry hidden between entries');
+    assert.equal(code(unpackZip(makeZip([entries[0]!, { ...entries[1]!, gapAfter: new Uint8Array(1) }]))), 'corrupt', 'a gap before the directory');
+    assert.equal(code(unpackZip(makeZip([], { prefix: new Uint8Array(4) }))), 'corrupt', 'bytes before an empty directory');
     assert.equal(code(unpackZip(makeZip(entries, { trailer: new Uint8Array([1, 2, 3]) }))), 'corrupt', 'bytes after the end record');
     assert.equal(code(unpackZip(makeZip(entries, { eocd: { entries: 1 } }))), 'corrupt', 'entry count');
     const shared = unpackZip(makeZip([entries[0]!, { name: 'b.py', data: 'abc', cd: { offset: 0, name: 'a.py' } }]));
