@@ -135,7 +135,7 @@ Crawlers take an injected `fetchJson(url)` / `fetchBytes(url)` function that ret
 - Acceptance: tests with small generated archives for a normal package, each limit, path traversal, a symlink, a pax long name and a truncated archive (result object).
 
 ### TT-014b Safe zip unpack for wheels
-- Status: todo
+- Status: review
 - Size: M
 - Depends on: TT-014
 - Goal: `src/unpack/zip.ts` reads the central directory and inflates entries with `inflateRaw` into the same file map type with the same limits and path rules as TT-014; the declared sizes are checked against the actual inflated size. Encrypted entries, ZIP64 beyond the limits and entries whose local header disagrees with the central directory are rejected.
