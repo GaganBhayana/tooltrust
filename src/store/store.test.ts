@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { join, relative, resolve, sep } from 'node:path';
 import { MemoryScanStore, encodeSegment, parseScanRecord, scanPath } from './store.ts';
 import type { ScanStore } from './store.ts';
-import { FileScanStore } from './file.ts';
+import { execFileSync } from 'node:child_process';
+import { FileScanStore, MAX_RECORD_BYTES } from './file.ts';
 import { scanStatic } from '../pipeline/static.ts';
 import type { ScanRecord } from '../pipeline/static.ts';
 import type { PackageRef } from '../model.ts';
@@ -126,6 +127,29 @@ describe('parseScanRecord', () => {
     }
     for (const v of [null, [], 'x', { ...record(scoped), grade: { ...record(scoped).grade, letter: 'E' } }, { ...record(scoped), scannedAt: 'soon' }]) {
       assert.equal(parseScanRecord(v).ok, false);
+    }
+  });
+
+  it('checks the coverage counts and every deduction', () => {
+    const good = record(scoped);
+    assert.ok(good.grade.deductions.length > 0);
+    const cases: [unknown, RegExp][] = [
+      [{ ...good, coverage: { ...good.coverage, files: '<b>' } }, /^coverage\.files /],
+      [{ ...good, coverage: { ...good.coverage, text: -1 } }, /^coverage\.text /],
+      [{ ...good, coverage: { ...good.coverage, skipped: 1.5 } }, /^coverage\.skipped /],
+      [{ ...good, coverage: [] }, /^coverage must/],
+      [{ ...good, grade: { ...good.grade, deductions: [null] } }, /^grade\.deductions\[0\]: must be an object/],
+      [{ ...good, grade: { ...good.grade, deductions: [{ ...good.grade.deductions[0], severity: '<i>' }] } }, /^grade\.deductions\[0\]: severity/],
+      [{ ...good, grade: { ...good.grade, deductions: [{ ...good.grade.deductions[0], deduction: '8' }] } }, /^grade\.deductions\[0\]: deduction/],
+      [{ ...good, grade: { ...good.grade, deductions: [{ ...good.grade.deductions[0], capped: 'no' }] } }, /^grade\.deductions\[0\]: capped/],
+    ];
+    for (const [value, message] of cases) {
+      const r = parseScanRecord(value);
+      assert.equal(r.ok, false);
+      if (!r.ok) {
+        assert.match(r.error.message, message);
+        assert.doesNotMatch(r.error.message, /<[bi]>/);
+      }
     }
   });
 });
@@ -276,6 +300,29 @@ describe('FileScanStore', () => {
     await writeFile(join(folder, '2.0.0.json'), JSON.stringify(record(scoped)));
     const wrong = await store.get({ ...scoped, version: '2.0.0' });
     assert.equal(!wrong.ok && wrong.error.code, 'mismatch');
+  });
+
+  it('refuses a record too large to read back, before writing anything', async () => {
+    const dir = root();
+    const store = new FileScanStore(dir);
+    const base = record(scoped);
+    const huge: ScanRecord = { ...base, findings: [{ ruleId: 'x', severity: 'info', message: '', evidence: { excerpt: 'x'.repeat(MAX_RECORD_BYTES) } }] };
+    const put = await store.put(huge);
+    assert.equal(!put.ok && put.error.code, 'too-large');
+    assert.deepEqual(await store.get(scoped), { ok: true, value: undefined });
+    assert.deepEqual(await store.put(base), { ok: true, value: 'stored' });
+  });
+
+  it('refuses a FIFO at the record path without blocking', { skip: process.platform === 'win32' }, async () => {
+    const dir = root();
+    const folder = join(dir, 'npm', '%40acme%2Fweather-mcp');
+    await mkdir(folder, { recursive: true });
+    execFileSync('mkfifo', [join(folder, '1.0.0.json')]);
+    const store = new FileScanStore(dir);
+    const got = await store.get(scoped);
+    assert.equal(!got.ok && got.error.code, 'not-a-directory');
+    const put = await store.put(record(scoped));
+    assert.equal(!put.ok && put.error.code, 'not-a-directory');
   });
 
   it('error messages never quote the package name', async () => {

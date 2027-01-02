@@ -181,7 +181,11 @@ function pthCode(text: string): string {
     .join('\n');
 }
 
-/** npm `main` and `bin` targets: Node loads these as JavaScript whatever their extension. */
+/**
+ * npm `main` and `bin` targets: Node loads these as JavaScript whatever their extension. An
+ * extensionless `main` may also resolve to `X.json` or `X.node`, but those load as JSON and as a
+ * native addon, not as JavaScript, so only `X` and `X.js` are added.
+ */
 function npmEntryPoints(ref: PackageRef, files: FileMap): Set<string> {
   const entries = new Set<string>();
   const manifest = files.get('package.json');
@@ -199,7 +203,7 @@ function npmEntryPoints(ref: PackageRef, files: FileMap): Set<string> {
     if (typeof target !== 'string') continue;
     const path = target.replace(/^(?:\.\/)+/, '');
     entries.add(path);
-    for (const ext of ['.js', '.json', '.node']) entries.add(path + ext); // `main` may omit the extension
+    entries.add(`${path}.js`); // `main` may omit the extension
   }
   return entries;
 }

@@ -144,4 +144,19 @@ describe('fileKind', () => {
     assert.equal(fileKind('x.bin', new Uint8Array([0x61, 0, 0x62])), 'binary');
     assert.equal(fileKind('x.txt', new Uint8Array([0xc3, 0x28])), 'binary');
   });
+
+  it('reads an extensionless npm main as X or X.js only, not a native addon or JSON beside it', () => {
+    const addon = new Uint8Array([0x7f, 0x45, 0x4c, 0x46, 0, 0, ...b(" eval(x) fetch('http://example.test') ")]);
+    const files = fileMap({
+      'package.json': '{"name":"x","main":"lib/native","bin":{"x":"./bin/start"}}',
+      'lib/native.json': '{"cmd":"eval(x)"}',
+      'bin/start': "require('child_process').exec('x');\n",
+    });
+    files.set('lib/native.node', addon);
+    const r = scanStatic(makeRef({ ecosystem: 'npm', name: 'x', version: '1.0.0' }), files, { now });
+    assert.deepEqual(rules(r, 'lib/native.node'), []);
+    assert.deepEqual(rules(r, 'lib/native.json'), []);
+    assert.deepEqual(rules(r, 'bin/start'), ['capability.shell']);
+    assert.deepEqual(r.coverage, { files: 4, javascript: 1, python: 0, skills: 0, text: 3, binary: 1, skipped: 0 });
+  });
 });

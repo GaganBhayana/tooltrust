@@ -12,6 +12,8 @@ export const MAX_RECORD_BYTES = 16 * 1024 * 1024;
 
 /** `O_NOFOLLOW` where the platform has it (not on Windows). */
 const NOFOLLOW = constants.O_NOFOLLOW ?? 0;
+/** `O_NONBLOCK`, so opening a FIFO returns at once and the `fstat` check refuses it. */
+const NONBLOCK = constants.O_NONBLOCK ?? 0;
 
 /**
  * A {@link ScanStore} on disk: `<root>/<ecosystem>/<name>/<version>.json`, with names from
@@ -20,7 +22,10 @@ const NOFOLLOW = constants.O_NOFOLLOW ?? 0;
  * plain folder or file) are refused, never followed. A record is written to a temporary file in
  * the same folder (created exclusively, so a planted link is not followed) and renamed into place,
  * so readers see either the old record or the new one. Temporary names start with `.`, which no
- * record name does.
+ * record name does. The checks are `lstat`-then-use (Node has no `openat`), so they assume nothing
+ * else changes the tree under the root while a call runs; the final record file is also opened with
+ * `O_NOFOLLOW` and checked again with `fstat`. Records over {@link MAX_RECORD_BYTES} are refused
+ * as `too-large` on `put` as well as on `get`.
  */
 export class FileScanStore implements ScanStore {
   readonly #root: string;
@@ -36,6 +41,8 @@ export class FileScanStore implements ScanStore {
     const checked = checkRecord(record);
     if (!checked.ok) return checked;
     const [ecosystem, name, file] = checked.value;
+    const text = `${JSON.stringify(record, null, 2)}\n`;
+    if (Buffer.byteLength(text, 'utf8') > MAX_RECORD_BYTES) return { ok: false, error: tooLarge() };
     const existing = await this.#read(checked.value);
     if (!existing.ok && existing.error.code !== 'corrupt' && existing.error.code !== 'too-large') return existing;
     const old = existing.ok ? existing.value : undefined;
@@ -46,7 +53,7 @@ export class FileScanStore implements ScanStore {
         const problem = await ensureDirectory(dir);
         if (problem !== undefined) return { ok: false, error: problem };
       }
-      await writeAtomically(join(this.#root, ecosystem, name), file, `${JSON.stringify(record, null, 2)}\n`);
+      await writeAtomically(join(this.#root, ecosystem, name), file, text);
     } catch (error) {
       return { ok: false, error: ioError('write', error) };
     }
@@ -113,11 +120,11 @@ async function readPlainFile(path: string): Promise<string | StoreError | undefi
   const kind = await entryKind(path);
   if (kind === 'missing') return undefined;
   if (kind !== 'file') return { code: 'not-a-directory', message: 'the record path is not a plain file' };
-  const handle = await open(path, constants.O_RDONLY | NOFOLLOW);
+  const handle = await open(path, constants.O_RDONLY | NOFOLLOW | NONBLOCK);
   try {
     const stat = await handle.stat();
     if (!stat.isFile()) return { code: 'not-a-directory', message: 'the record path is not a plain file' };
-    if (stat.size > MAX_RECORD_BYTES) return { code: 'too-large', message: `the stored record is over ${MAX_RECORD_BYTES} bytes` };
+    if (stat.size > MAX_RECORD_BYTES) return tooLarge();
     return await handle.readFile({ encoding: 'utf8' });
   } finally {
     await handle.close();
@@ -144,6 +151,10 @@ async function writeAtomically(dir: string, file: string, text: string): Promise
     await rm(temp, { force: true });
     throw error;
   }
+}
+
+function tooLarge(): StoreError {
+  return { code: 'too-large', message: `the record is over ${MAX_RECORD_BYTES} bytes` };
 }
 
 function codeOf(error: unknown): string | undefined {

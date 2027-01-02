@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { ECOSYSTEMS, SEVERITIES } from '../model.ts';
 import type { PackageRef } from '../model.ts';
-import type { ScanRecord } from '../pipeline/static.ts';
+import type { ScanCoverage, ScanRecord } from '../pipeline/static.ts';
 
 /** Why a store call failed. Messages never quote package names, which are untrusted. */
 export interface StoreError {
@@ -95,8 +95,8 @@ const LETTERS = ['A', 'B', 'C', 'D', 'F'];
 
 /**
  * Checks a value read back from storage is shaped like a {@link ScanRecord}: the ref, ruleset,
- * time, every finding's rule, severity, message and excerpt, and the grade's rubric, score and
- * letter. Error messages name the field, never its contents.
+ * time, every finding's rule, severity, message and excerpt, the grade's rubric, score, letter and
+ * each deduction, and the coverage counts. Error messages name the field, never its contents.
  */
 export function parseScanRecord(value: unknown): StoreResult<ScanRecord> {
   const fail = (message: string): StoreResult<ScanRecord> => ({ ok: false, error: { code: 'corrupt', message } });
@@ -117,8 +117,32 @@ export function parseScanRecord(value: unknown): StoreResult<ScanRecord> {
   if (typeof grade.score !== 'number' || !(grade.score >= 0 && grade.score <= 100)) return fail('grade.score must be from 0 to 100');
   if (typeof grade.letter !== 'string' || !LETTERS.includes(grade.letter)) return fail('grade.letter must be A, B, C, D or F');
   if (!Array.isArray(grade.deductions)) return fail('grade.deductions must be an array');
-  if (typeof r.coverage !== 'object' || r.coverage === null) return fail('coverage must be an object');
+  for (let i = 0; i < grade.deductions.length; i++) {
+    const issue = deductionProblem(grade.deductions[i]);
+    if (issue !== undefined) return fail(`grade.deductions[${i}]: ${issue}`);
+  }
+  if (typeof r.coverage !== 'object' || r.coverage === null || Array.isArray(r.coverage)) return fail('coverage must be an object');
+  const coverage = r.coverage as Record<string, unknown>;
+  for (const field of COVERAGE_FIELDS) {
+    const n = coverage[field];
+    if (typeof n !== 'number' || !Number.isSafeInteger(n) || n < 0) return fail(`coverage.${field} must be a non-negative integer`);
+  }
   return { ok: true, value: value as ScanRecord };
+}
+
+const COVERAGE_FIELDS = ['files', 'javascript', 'python', 'skills', 'text', 'binary', 'skipped'] as const satisfies readonly (keyof ScanCoverage)[];
+
+function deductionProblem(value: unknown): string | undefined {
+  if (typeof value !== 'object' || value === null) return 'must be an object';
+  const d = value as Record<string, unknown>;
+  if (typeof d.ruleId !== 'string' || d.ruleId === '') return 'ruleId must be a non-empty string';
+  if (typeof d.severity !== 'string' || !(SEVERITIES as readonly string[]).includes(d.severity)) return 'severity is not a known severity';
+  for (const field of ['findings', 'uncapped', 'deduction'] as const) {
+    const n = d[field];
+    if (typeof n !== 'number' || !Number.isFinite(n) || n < 0) return `${field} must be a non-negative number`;
+  }
+  if (typeof d.capped !== 'boolean') return 'capped must be a boolean';
+  return undefined;
 }
 
 function findingProblem(value: unknown): string | undefined {
