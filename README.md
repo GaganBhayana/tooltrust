@@ -26,6 +26,12 @@ Every rule id maps to the [OWASP MCP Top 10](https://owasp.org/www-project-mcp-t
 
 `crawlRegistry({ fetchJson, seen })` pages the official MCP registry's server list (`/v0/servers`, by `metadata.nextCursor`) and maps each server's npm, PyPI and OCI package entries to refs (OCI images use the new `oci` ecosystem), keeping the registry name and declared http(s) remotes. A server with remotes but no usable packages gets one `registry` ref. Unknown package types and invalid identifiers are skipped with a reason, entries marked `deleted` are left out, and paging stops on a repeated cursor, a failed page or the page cap.
 
+## Scanning and storing
+
+`scanStatic(ref, files, { skipped, now })` runs the static checks on an unpacked package (the file map from `unpackNpmTarball` or `unpackWheel`) and returns a scan record: `{ package, rulesetVersion, findings, grade, scannedAt, coverage }`. The capability rules read JavaScript, TypeScript and Python files (by extension, shebang, the npm `main` and `bin` targets, and the `import` lines of `.pth` files), the SKILL.md analyser reads every `SKILL.md` with the files of its folder, and the Unicode detector reads every other UTF-8 text file. Entries the unpacker skipped are reported. Nothing in the package is run.
+
+A `ScanStore` keeps one record per package version. `FileScanStore('data/scans')` writes `data/scans/<ecosystem>/<name>/<version>.json` with names percent-encoded by `encodeSegment`, so no name can leave the folder or clash with another; `MemoryScanStore` is for tests. Storing a version again with the same ruleset is a no-op (`unchanged`); a new ruleset replaces the record.
+
 ## Development
 
 Requires Node 22.18 or newer. No build step is needed for development: Node runs the TypeScript sources directly.

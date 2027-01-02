@@ -142,7 +142,7 @@ Crawlers take an injected `fetchJson(url)` / `fetchBytes(url)` function that ret
 - Acceptance: tests with generated zips for a wheel layout, each limit, path traversal, a size lie in the header and a truncated file.
 
 ### TT-015 Static pipeline and scan store
-- Status: todo
+- Status: done (PR #24)
 - Size: M
 - Depends on: TT-005, TT-006, TT-006b, TT-006c, TT-008, TT-014
 - Goal: `src/pipeline/static.ts` runs the capability rules by file type, the Unicode detector on text files and the SKILL.md analyser on an unpacked file map, then grades the result. It returns a scan record `{ package, rulesetVersion, findings, grade, scannedAt }`. `src/store/` defines a `ScanStore` interface with in-memory and file implementations (`data/scans/<ecosystem>/<name>/<version>.json`, names encoded so they can't escape the folder); storing the same package version and ruleset twice is a no-op.
