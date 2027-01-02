@@ -36,3 +36,5 @@ export * from './unpack/zip.ts';
 export * from './unpack/fetch.ts';
 export * from './dynamic/record.ts';
 export * from './pipeline/static.ts';
+export * from './store/store.ts';
+export * from './store/file.ts';
