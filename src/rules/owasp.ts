@@ -114,6 +114,12 @@ const RULE_TABLE: readonly (readonly [string, readonly OwaspMcpId[]])[] = [
   ['dynamic.egress-attempt', ['MCP02:2025', 'MCP10:2025']],
   ['dynamic.write-outside', ['MCP02:2025']],
   ['dynamic.tool-mismatch', ['MCP03:2025', 'MCP04:2025']],
+
+  // Static pipeline (TT-015): an archive entry left unscanned (an absolute name npm still
+  // installs, a link, a `..` name) is a packaging trick a tampered package would use; a record
+  // that keeps only some findings is a coverage note.
+  ['pipeline.skipped-entry', ['MCP04:2025']],
+  ['pipeline.findings-truncated', []],
 ];
 
 const NONE: readonly OwaspMcpCategory[] = Object.freeze([]);
